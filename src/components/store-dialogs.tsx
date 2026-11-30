@@ -45,6 +45,7 @@ export function StoreDialogs({ shop }: { shop: StorefrontModel }) {
         {authError && <p className="store-message error" role="alert">{authError}</p>}{authMessage && <p className="store-message" role="status">{authMessage}</p>}
         <button className="store-button" disabled={busy}>{busy ? "Working…" : authMode === "signup" ? "Create customer account" : "Sign in"}<Icon name="arrow"/></button>
       </form>
+      {authMode === "login" && <a className="auth-employee-link" href={`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/reset-password/`}>Forgot password?</a>}
       <p className="auth-switch">{authMode === "signup" ? "Already part of the ride?" : "New to Wasatch?"} <button onClick={() => { setAuthMode(authMode === "signup" ? "login" : "signup"); setAuthError(""); setAuthMessage(""); }}>{authMode === "signup" ? "Sign in" : "Create an account"}</button></p>
       <Link href="/employee" className="auth-employee-link">Looking for the employee workspace? <Icon name="arrow" size={15}/></Link>
     </Modal>
