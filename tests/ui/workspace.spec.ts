@@ -967,3 +967,13 @@ test('simple supply forecast uses paid history, updates visuals and prepares pur
   const unexpected=await setup(page,false);await page.goto('/GSCM401ERP/supply-chain/');
   await expect(page).toHaveURL(/\/GSCM401ERP\/employee\/\?workspace=supply-lab$/);await expect(page.getByRole('heading',{name:'Welcome to the workspace.'})).toBeVisible();expect(unexpected).toEqual([]);
 });
+
+
+test('a failed first sales-history read never becomes a zero-demand forecast and can be retried',async({page})=>{
+  const workflow:WorkflowState={tables:structuredClone(data),mutations:[],failOrders:true};
+  const unexpected=await setup(page,true,undefined,workflow);await page.goto('/GSCM401ERP/employee/?workspace=supply-lab');
+  await expect(page.locator('.simple-forecast').getByRole('status')).toContainText('could not be confirmed');
+  await expect(page.getByLabel('Expected bike sales',{exact:true})).toHaveCount(0);await expect(page.locator('.forecast-summary')).toHaveCount(0);
+  workflow.failOrders=false;await page.getByRole('button',{name:'Refresh data',exact:true}).click();
+  await expect(page.getByLabel('Expected bike sales',{exact:true})).toBeVisible();expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});
