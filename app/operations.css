@@ -141,3 +141,30 @@
 @media(max-width:800px) { .purchase-draft-line { grid-template-columns:1fr 1fr; }.purchase-draft-line>label:first-child { grid-column:1 / -1; } }
 
 @media(max-width:900px) { .erp-shell .split-grid { grid-template-columns:1fr; } }
+
+.production-capacity { margin:22px 0; padding:16px 0 14px 17px; border-left:3px solid #7293aa; background:linear-gradient(90deg,#f0f5f8,transparent); color:#334d60; }
+.production-capacity .eyebrow { font-size:9px; letter-spacing:.13em; color:#7890a1; margin:0 0 8px; }
+.production-capacity-heading { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; }
+.production-capacity h3 { font-size:19px; font-weight:500; margin:0; letter-spacing:-.025em; }
+.production-capacity h3 strong { font-size:29px; font-weight:700; color:#355a73; }
+.production-capacity-heading>span { font-size:10px; color:#7b8c99; }
+.production-capacity-limit,.production-capacity>p { font-size:12px; line-height:1.7; overflow-wrap:anywhere; }
+.production-capacity-request { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:11px; margin:17px 0 9px; }
+.production-capacity-request>strong { color:#96623e; }
+.production-capacity.is-ready .production-capacity-request>strong { color:#3f745e; }
+.production-capacity progress { display:block; width:100%; height:7px; border:0; border-radius:8px; overflow:hidden; background:#dfe7ec; accent-color:#a4825f; }
+.production-capacity progress::-webkit-progress-bar { background:#dfe7ec; }
+.production-capacity progress::-webkit-progress-value { background:#a4825f; border-radius:8px; }
+.production-capacity progress::-moz-progress-bar { background:#a4825f; }
+.production-capacity.is-ready progress { accent-color:#64917c; }
+.production-capacity.is-ready progress::-webkit-progress-value { background:#64917c; }
+.production-capacity.is-ready progress::-moz-progress-bar { background:#64917c; }
+.production-capacity .production-capacity-note { color:#7b8e9b; font-size:10px; margin:14px 0 0; }
+.production-shortages { padding:0; margin:12px 0; list-style:none; }
+.production-shortages li { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:7px 0; border-bottom:1px solid #e2e9ed; font-size:11px; }
+.production-shortages li>span { color:#976b4c; }
+.production-capacity.is-unconfirmed { border-color:#aeb9c2; }
+.production-limiting-row { background:#f1f6f9; }
+.production-limiting-label { color:#547a94!important; font-weight:600; }
+.production-parts-panel { min-width:0; }
+.production-parts-panel>.table-scroll { max-width:100%; }

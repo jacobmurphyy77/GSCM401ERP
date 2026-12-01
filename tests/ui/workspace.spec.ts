@@ -1037,3 +1037,38 @@ test('phone receiving scans fill one PO draft and stop when the employee leaves 
 test('expired or missing phone QR links do not open a camera or expose the employee workspace',async({page})=>{
   await setup(page,false);await page.goto('/GSCM401ERP/phone-scanner/');await expect(page.getByRole('heading',{name:'Pairing ended',exact:true})).toBeVisible();await expect(page.getByRole('status')).toContainText('missing or expired');await expect(page.getByRole('button',{name:'Start camera',exact:true})).toHaveCount(0);await expect(page.getByRole('navigation',{name:'ERP modules'})).toHaveCount(0);
 });
+
+test('production capacity identifies the limiting part, respects reservations and incoming POs, and follows quantity and warehouse selections',async({page},testInfo)=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
+  const bike=tables.items.find(item=>item.sku==='BIKE-STREET')!,warehouse=tables.locations.find(location=>location.city==='Logan'&&location.location_type==='warehouse')!,other=tables.locations.find(location=>location.city==='Provo'&&location.location_type==='warehouse')!;
+  const recipe=tables.bom_lines.filter(line=>line.parent_item_id===bike.id),limiting=recipe.find(line=>Number(line.quantity_per)===2)!,part=tables.items.find(item=>item.id===limiting.component_item_id)!;
+  for(const stock of [...tables.inventory,...tables.inventory_by_location]){
+    const line=recipe.find(line=>line.component_item_id===stock.item_id);if(!line)continue;
+    if(stock.location_id===warehouse.id){stock.on_hand=Number(line.quantity_per)*12;stock.reserved=0;if(stock.item_id===part.id){stock.on_hand=11;stock.reserved=3;}}
+    if(stock.location_id===other.id){stock.on_hand=Number(line.quantity_per)*2;stock.reserved=0;}
+    stock.available=Number(stock.on_hand)-Number(stock.reserved);
+  }
+  const po={...tables.purchase_orders[0],id:'95000000-0000-0000-0000-000000000001',location_id:warehouse.id,status:'partially_received',purchase_order_lines:[{item_id:part.id,quantity_ordered:100,quantity_received:10}]};
+  tables.purchase_orders=[po];tables.purchase_order_lines=[{purchase_order_id:po.id,item_id:part.id,quantity_ordered:100,quantity_received:10}];
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Production',exact:true}).click();await page.getByRole('combobox',{name:'Finished bike',exact:true}).selectOption(String(bike.id));await page.getByRole('combobox',{name:'Warehouse',exact:true}).selectOption(String(warehouse.id));
+  const capacity=page.getByRole('region',{name:'Production capacity',exact:true}),release=page.getByRole('button',{name:'Release work order',exact:true}),quantity=page.getByLabel('Quantity to build',{exact:true});
+  await quantity.fill('5');await expect(capacity.getByRole('heading',{name:'Can build 4 bikes now',exact:true})).toBeVisible();await expect(capacity).toContainText(`Limiting part: ${part.name}`);await expect(capacity).toContainText('4 of 5 requested bikes ready');await expect(capacity).toContainText('Need 2 more · 2 on open POs');await expect(release).toBeDisabled();
+  const row=page.getByRole('row').filter({hasText:String(part.name)});await expect(row).toContainText('11 on hand − 3 reserved');await expect(row.getByRole('cell',{name:'90',exact:true})).toBeVisible();await expect(row).toHaveClass(/production-limiting-row/);await expect(row.getByRole('button',{name:'Open Receiving →',exact:true})).toBeVisible();
+  await capacity.screenshot({path:testInfo.outputPath('production-bottleneck.png')});
+  await quantity.fill('4');await expect(capacity).toContainText('Ready to release');await expect(release).toBeEnabled();await expect(capacity.getByRole('progressbar')).toHaveAttribute('value','4');
+  await quantity.fill('1.5');await expect(release).toBeDisabled();await expect(capacity).toContainText('Enter a positive whole quantity');await quantity.fill('4');
+  await page.getByRole('combobox',{name:'Warehouse',exact:true}).selectOption(String(other.id));await expect(capacity.getByRole('heading',{name:'Can build 2 bikes now',exact:true})).toBeVisible();await expect(capacity).toContainText('2 of 4 requested bikes ready');await expect(release).toBeDisabled();
+  await page.setViewportSize({width:720,height:1000});await capacity.screenshot({path:testInfo.outputPath('production-bottleneck-720.png')});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});
+
+test('production never presents failed supply reads as available capacity and recovers from fresh stored stock',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[],failSupply:true};
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Production',exact:true}).click();
+  const capacity=page.getByRole('region',{name:'Production capacity',exact:true}),release=page.getByRole('button',{name:'Release work order',exact:true});
+  await expect(capacity.getByRole('heading',{name:'Capacity not confirmed',exact:true})).toBeVisible();await expect(capacity).toContainText('could not refresh');await expect(release).toBeDisabled();
+  workflow.failSupply=false;await page.getByRole('button',{name:'Refresh data',exact:true}).click();await expect(capacity.getByRole('heading',{name:/Can build/})).toBeVisible();await expect(release).toBeEnabled();
+  workflow.failSupply=true;await page.getByRole('button',{name:'Refresh data',exact:true}).click();await expect(capacity.getByRole('heading',{name:'Capacity not confirmed',exact:true})).toBeVisible();await expect(capacity.getByRole('heading',{name:/Can build/})).toHaveCount(0);await expect(release).toBeDisabled();
+  for(const stock of tables.inventory){stock.on_hand=0;stock.reserved=0;}workflow.failSupply=false;
+  await page.getByRole('button',{name:'Refresh data',exact:true}).click();await expect(capacity.getByRole('heading',{name:'Can build 0 bikes now',exact:true})).toBeVisible();await expect(release).toBeDisabled();expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});

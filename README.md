@@ -89,3 +89,7 @@ The complete upgrade in [the current release guide](docs/ERP-RELEASE.md) include
 ### Phone-to-laptop barcode scanning
 
 Choose **Scan with phone** in POS, inventory scanning or a Receiving PO. Scan the laptop's temporary QR using the phone's Camera app, then scan printed product labels on the phone. Accepted values appear in the paired laptop workspace; business posting remains there. The encrypted, temporary connection uses the existing Supabase Realtime service and needs no new database setup. See [the phone scanner guide](docs/PHONE-SCANNER.md).
+
+### Production bottlenecks
+
+The Production form shows **Can build X bikes now**, the limiting BOM parts and the missing quantities for the requested build. It uses unreserved physical component stock at the selected warehouse; incoming POs count only after receiving. The parts table explains each part's capacity and links to receiving or purchasing. Release remains subject to database stock validation. See [production capacity and standard automatic posting](docs/PRODUCTION-CAPACITY.md).
