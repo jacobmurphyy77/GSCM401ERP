@@ -224,13 +224,20 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await page.getByRole("button", { name: "Barcode labels", exact: true }).click();
   await page.getByRole("button", { name: "Print barcode labels", exact: true }).click();
   const labels = page.getByRole("dialog", { name: "Product barcode labels" });
-  await expect(labels.getByRole("button", { name: "Print 48 labels", exact: true })).toBeVisible();
-  await expect(labels.locator(".barcode-label svg")).toHaveCount(48);
+  await expect(labels.getByLabel("Label use")).toHaveValue("pos");
+  await expect(labels.getByRole("button", { name: "Print 41 labels", exact: true })).toBeVisible();
+  await expect(labels.locator(".barcode-label svg")).toHaveCount(41);
+  await expect(labels.getByRole("img", { name: "Barcode 200000000007", exact: true })).toHaveCount(0);
   await expect(labels.locator(".barcode-label svg rect").first()).toBeVisible();
   const checkbox = await labels.locator('.barcode-item-picker input[type="checkbox"]').first().boundingBox();
   expect(checkbox?.width).toBeLessThanOrEqual(20);
   expect(checkbox?.height).toBeLessThanOrEqual(20);
   await page.screenshot({ path: test.info().outputPath('mock-barcode-labels-desktop.png'), fullPage: true });
+  await labels.getByLabel("Label use").selectOption("all");
+  await expect(labels.getByRole("button", { name: "Print 48 labels", exact: true })).toBeVisible();
+  await expect(labels.locator(".barcode-label svg")).toHaveCount(48);
+  const historicalLabel = labels.locator('.barcode-label:has(svg[aria-label="Barcode 200000000007"])');
+  await expect(historicalLabel).toContainText("Inventory only · not for POS");
   await labels.getByRole("button", { name: /^Close / }).click();
   await page.getByRole("button", { name: "Inventory", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Inventory by item", exact: true })).toBeVisible();
@@ -298,6 +305,62 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   expect(unexpected).toEqual([]);
 });
 
+test("a rendered label decodes through camera video into the exact POS item; historical labels cannot add a different model", async ({ page }) => {
+  const unexpected = await employee(page);
+  const item = data.items.find(row => row.sku === "PART-BAR-MOUNTAIN")!;
+  await page.getByRole("button", { name: "Barcode labels", exact: true }).click();
+  await page.getByRole("button", { name: "Print barcode labels", exact: true }).click();
+  const labels = page.getByRole("dialog", { name: "Product barcode labels" });
+  const svg = await labels.getByRole("img", { name: `Barcode ${item.barcode}`, exact: true }).evaluate(element => new XMLSerializer().serializeToString(element));
+  await labels.getByRole("button", { name: /^Close / }).click();
+  await page.getByRole("button", { name: "Point of sale", exact: true }).click();
+  await page.getByRole("button", { name: "Scan with camera", exact: true }).click();
+  const scanner = page.getByRole("dialog", { name: "Scan to add to sale" });
+  await scanner.getByLabel("Printed barcode or SKU").fill("200000000007");
+  await scanner.getByRole("button", { name: "Use barcode", exact: true }).click();
+  await expect(scanner.getByRole("alert")).toContainText("Read 200000000007. Handlebar (PART-BAR) has an inventory-only label.");
+  await expect(scanner.getByLabel("Printed barcode or SKU")).toHaveValue("200000000007");
+  await expect(page.locator(".cart-row")).toHaveCount(0);
+  await scanner.getByLabel("Printed barcode or SKU").fill("UNKNOWN-LABEL");
+  await scanner.getByRole("button", { name: "Use barcode", exact: true }).click();
+  await expect(scanner.getByRole("alert")).toContainText("Barcode UNKNOWN-LABEL is not in the loaded catalog");
+  await expect(page.locator(".cart-row")).toHaveCount(0);
+
+  // Feed the actual printed SVG through a local video stream and the real ZXing
+  // decoder. This exercises the camera callback, without using physical hardware.
+  await page.evaluate(async source => {
+    const canvas = document.createElement("canvas"); canvas.width = 1280; canvas.height = 720;
+    const context = canvas.getContext("2d")!;
+    const picture = new Image(), url = URL.createObjectURL(new Blob([source], { type: "image/svg+xml" }));
+    try { picture.src = url; await picture.decode(); } finally { URL.revokeObjectURL(url); }
+    const draw = () => {
+      context.fillStyle = "white"; context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(picture, (1280 - picture.width * 3) / 2, (720 - picture.height * 3) / 2, picture.width * 3, picture.height * 3);
+    };
+    draw();
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => {
+      const stream = canvas.captureStream(10);
+      (window as Window & { barcodeTestStream?: MediaStream }).barcodeTestStream = stream;
+      const timer = window.setInterval(draw, 100);
+      stream.getVideoTracks()[0].addEventListener("ended", () => window.clearInterval(timer));
+      return stream;
+    } });
+  }, svg);
+  await scanner.getByRole("button", { name: "Start camera", exact: true }).click();
+  await expect(scanner).not.toBeVisible();
+  const cart = page.locator(".cart-row");
+  await expect(cart).toHaveCount(1);
+  await expect(cart).toContainText(String(item.name));
+  await expect(cart.locator("b")).toHaveText("1");
+  expect(await page.evaluate(() => (window as Window & { barcodeTestStream?: MediaStream }).barcodeTestStream?.getTracks().every(track => track.readyState === "ended"))).toBe(true);
+  // A keyboard/USB scan of the same SKU increases the same line, without a sale.
+  await page.getByLabel("Scan barcode", { exact: true }).fill(String(item.barcode));
+  await page.getByLabel("Scan barcode", { exact: true }).press("Enter");
+  await expect(cart).toHaveCount(1);
+  await expect(cart.locator("b")).toHaveText("2");
+  expect(unexpected).toEqual([]);
+});
+
 test('Receiving confirms each PO line before adding inventory and records the employee',async({page})=>{
   const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
   const purchase=tables.purchase_orders[0],line=(purchase.purchase_order_lines as Row[])[0];
@@ -323,6 +386,46 @@ test('Receiving confirms each PO line before adding inventory and records the em
   const report=inventoryCard.getByRole('region',{name:`${item.name} inventory activity report`,exact:true});
   const receiptRow=report.getByRole('row').filter({hasText:'Supplier receipt'});
   await expect(receiptRow).toContainText('+3');await expect(receiptRow).toContainText('Fixture Manager');
+  expect(unexpected).toEqual([]);
+});
+
+test('receiving scans use the PO item, preserve stock until confirmation, and cannot overreceive',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
+  const purchase=tables.purchase_orders[0],lines=purchase.purchase_order_lines as Row[],line=lines[0];
+  const item=tables.items.find(row=>row.id===line.item_id)!;
+  const other=tables.items.find(row=>!lines.some(entry=>entry.item_id===row.id))!;
+  const remaining=Number(line.quantity_ordered)-Number(line.quantity_received);
+  const unexpected=await employee(page,undefined,workflow);
+  await page.getByRole('button',{name:/^Receiving(?::|$)/}).click();
+  const card=page.locator('details.receiving-order',{hasText:`PO-${purchase.po_number}`});
+  const scanner=page.getByRole('dialog',{name:`Scan to receive · PO-${purchase.po_number}`});
+  const scan=card.getByRole('button',{name:'Scan items for this PO',exact:true});
+  await scan.click();
+  await scanner.getByLabel('Printed barcode or SKU').fill(String(other.barcode));
+  await scanner.getByRole('button',{name:'Use barcode',exact:true}).click();
+  await expect(scanner.getByRole('alert')).toContainText(`is not on PO-${purchase.po_number}`);
+  expect(workflow.mutations).toEqual([]);
+  await scanner.getByLabel('Printed barcode or SKU').fill(String(item.barcode));
+  await scanner.getByRole('button',{name:'Use barcode',exact:true}).click();
+  await expect(scanner).not.toBeVisible();
+  const received=card.getByLabel(`Received now for ${item.name}`),post=card.getByRole('button',{name:'Post confirmed receipt',exact:true});
+  await expect(received).toHaveValue('1');
+  await expect(card.getByRole('status')).toContainText('inventory has not changed');
+  await expect(post).toBeDisabled();expect(workflow.mutations).toEqual([]);
+  await card.getByRole('checkbox',{name:'I confirm 1 unit',exact:true}).check();
+  await scan.click();await scanner.getByLabel('Printed barcode or SKU').fill(String(item.barcode));
+  await scanner.getByRole('button',{name:'Use barcode',exact:true}).click();
+  await expect(received).toHaveValue('2');await expect(post).toBeDisabled();
+  await expect(card.getByRole('checkbox',{name:'I confirm 2 units',exact:true})).not.toBeChecked();
+  await received.fill(String(remaining));await scan.click();
+  await scanner.getByLabel('Printed barcode or SKU').fill(String(item.barcode));
+  await scanner.getByRole('button',{name:'Use barcode',exact:true}).click();
+  await expect(scanner.getByRole('alert')).toContainText('already in this receipt or were previously received');
+  await expect(received).toHaveValue(String(remaining));expect(workflow.mutations).toEqual([]);
+  await scanner.getByRole('button',{name:/^Close /}).click();
+  await received.fill('2');await card.getByRole('checkbox',{name:'I confirm 2 units',exact:true}).check();
+  await post.click();await expect(post).toBeDisabled();
+  expect(workflow.mutations).toEqual(['confirm_purchase_order_receipt']);
   expect(unexpected).toEqual([]);
 });
 

@@ -8,7 +8,7 @@ import ZXing from "@zxing/library";
 const { MultiFormatReader, RGBLuminanceSource, BinaryBitmap, HybridBinarizer, BarcodeFormat, DecodeHintType } = ZXing;
 
 const compiled = ts.transpileModule(readFileSync(new URL("../src/lib/barcodes.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { barcodeLabelData, cameraErrorMessage, findBarcodeItem, normalizeBarcode, printableBarcode } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputText).toString("base64")}`);
+const { barcodeLabelData, cameraErrorMessage, findBarcodeItem, normalizeBarcode, printableBarcode, resolveRetailBarcode } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputText).toString("base64")}`);
 
 function decodePrintedPattern(value, scale = 3) {
   const target = {};
@@ -62,6 +62,26 @@ test("scan lookup selects the exact item and refuses ambiguous barcodes", () => 
   assert.equal(findBarcodeItem(items, "part-bar-mountain")?.id, "2");
   assert.equal(findBarcodeItem(items, "unknown"), null);
   assert.equal(findBarcodeItem([...items, { ...items[0], id: "3" }], "001234567890"), null);
+});
+
+test("POS distinguishes historical inventory labels from the exact sellable bike variant", () => {
+  const historical = { id: "old", sku: "PART-BAR", name: "Handlebar", barcode: "200000000007" };
+  const mountain = { id: "mountain", sku: "PART-BAR-MOUNTAIN", name: "Mountain Handlebar", barcode: "302070000000" };
+  const street = { id: "street", sku: "PART-BAR-STREET", name: "Street Handlebar", barcode: "001234567890" };
+  const items = [historical, mountain, street], sellable = [mountain.id, street.id];
+  const oldResult = resolveRetailBarcode(items, sellable, historical.barcode);
+  assert.equal(oldResult.kind, "inventory-only");
+  assert.equal(oldResult.item.id, historical.id); // Never guess a compatible bike or another stock row.
+  assert.equal(findBarcodeItem(items, historical.barcode)?.id, historical.id); // Still valid for inventory.
+  for (const [value, id] of [[mountain.barcode, mountain.id], ["part-bar-mountain", mountain.id], ["\u0002001234567890\r\n", street.id]]) {
+    const result = resolveRetailBarcode(items, sellable, value);
+    assert.equal(result.kind, "sellable");
+    assert.equal(result.item.id, id);
+  }
+  assert.equal(resolveRetailBarcode(items, sellable, "1234567890").kind, "unknown");
+  assert.equal(resolveRetailBarcode(items, sellable, "").kind, "unknown");
+  assert.equal(resolveRetailBarcode([], sellable, mountain.barcode).kind, "not-loaded");
+  assert.equal(resolveRetailBarcode([...items, { ...mountain, id: "duplicate" }], sellable, mountain.barcode).kind, "ambiguous");
 });
 
 test("camera denial, missing hardware and busy cameras all keep a manual fallback", () => {

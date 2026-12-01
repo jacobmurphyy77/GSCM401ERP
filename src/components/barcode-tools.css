@@ -2,3 +2,5 @@
 .barcode-item-picker label { display:flex; align-items:center; justify-content:flex-start; gap:10px; min-width:0; }
 .barcode-item-picker input[type="checkbox"] { width:16px; min-width:16px; height:16px; min-height:16px; padding:0; flex:0 0 16px; }
 .barcode-item-picker label > span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.barcode-label-controls select { padding:11px 12px; border:1px solid #cbd5df; border-radius:5px; font:inherit; background:#fff; color:#263744; }
+.barcode-label > small { font-size:10px; margin:4px 0; }

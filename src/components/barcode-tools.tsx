@@ -67,6 +67,7 @@ export function BarcodeScanner({ onScan, title = "Scan a product barcode", butto
     if (!scanned || reading.current) return;
     if (lastScan.current.value === scanned && Date.now() - lastScan.current.at < 1800) return;
     reading.current = true; setSubmitting(true); setError("");
+    setValue(scanned);
     try {
       await onScanCurrent.current(scanned);
       lastScan.current = { value: scanned, at: Date.now() };
@@ -75,7 +76,7 @@ export function BarcodeScanner({ onScan, title = "Scan a product barcode", butto
       if (!continuousCurrent.current) close();
       else input.current?.focus();
     } catch (reason) {
-      if (mounted.current) setError(reason instanceof Error ? reason.message : "That barcode could not be added. Please try again.");
+      if (mounted.current) setError(`Read ${scanned}. ${reason instanceof Error ? reason.message : "That barcode could not be added. Please try again."}`);
     } finally { reading.current = false; if (mounted.current) setSubmitting(false); }
   }
 
@@ -134,7 +135,7 @@ export function BarcodeScanner({ onScan, title = "Scan a product barcode", butto
   </>;
 }
 
-function BarcodeLabel({ item }: { item: BarcodeItem & { barcode: string } }) {
+function BarcodeLabel({ item, inventoryOnly = false }: { item: BarcodeItem & { barcode: string }; inventoryOnly?: boolean }) {
   const svg = useRef<SVGSVGElement>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -142,17 +143,18 @@ function BarcodeLabel({ item }: { item: BarcodeItem & { barcode: string } }) {
     try { JsBarcode(svg.current, item.barcode, { format: "CODE128", width: 2, height: 55, margin: 12, fontSize: 13, displayValue: true, background: "#ffffff", lineColor: "#000000" }); setFailed(false); }
     catch { setFailed(true); }
   }, [item.barcode]);
-  return <article className="barcode-label"><strong>{item.name}</strong><span>{item.sku}</span>{failed ? <p>Barcode could not be generated.</p> : <svg ref={svg} aria-label={`Barcode ${item.barcode}`} role="img"/>}</article>;
+  return <article className="barcode-label"><strong>{item.name}</strong><span>{item.sku}</span>{inventoryOnly&&<small>Inventory only · not for POS</small>}{failed ? <p>Barcode could not be generated.</p> : <svg ref={svg} aria-label={`Barcode ${item.barcode}`} role="img"/>}</article>;
 }
 
-export function BarcodeLabels({ items, buttonLabel = "Print barcode labels" }: { items: BarcodeItem[]; buttonLabel?: string }) {
+export function BarcodeLabels({ items, sellableIds, buttonLabel = "Print barcode labels" }: { items: BarcodeItem[]; sellableIds?: readonly string[]; buttonLabel?: string }) {
   const [open, setOpen] = useState(false);
+  const [scope,setScope] = useState(sellableIds ? "pos" : "all");
   const [search, setSearch] = useState("");
   const [copies, setCopies] = useState(1);
   const [selected, setSelected] = useState<string[] | null>(null);
   const [notice, setNotice] = useState("");
   const labelRoot = useRef<HTMLDivElement>(null);
-  const visible = useMemo(() => items.filter((item) => `${item.sku} ${item.name} ${item.barcode ?? ""}`.toLowerCase().includes(search.trim().toLowerCase())), [items, search]);
+  const visible = useMemo(() => items.filter((item) => (scope!=="pos" || !sellableIds || sellableIds.includes(item.id)) && `${item.sku} ${item.name} ${item.barcode ?? ""}`.toLowerCase().includes(search.trim().toLowerCase())), [items, search, scope, sellableIds]);
   const chosen = visible.filter((item) => selected === null || selected.includes(item.id));
   const { labels, issues } = barcodeLabelData(chosen);
   const validCopies = Number.isInteger(copies) && copies >= 1 && copies <= 20;
@@ -170,7 +172,7 @@ export function BarcodeLabels({ items, buttonLabel = "Print barcode labels" }: {
       target.focus(); target.print();
       window.setTimeout(() => iframe.remove(), 60000);
     };
-    iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><title>Wasatch Cycle Works barcode labels</title><style>@page{size:auto;margin:12mm}body{margin:0;font-family:Arial,sans-serif;color:#000;background:#fff}.barcode-label-sheet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5mm}.barcode-label{border:1px dashed #aaa;padding:4mm;text-align:center;break-inside:avoid;page-break-inside:avoid;min-height:31mm;display:flex;flex-direction:column;align-items:center;justify-content:center}.barcode-label strong{font-size:11px;line-height:1.3}.barcode-label>span{font-size:10px;margin:2mm 0}.barcode-label svg{max-width:100%;height:auto;width:auto;min-height:22mm}h1{font-size:16px}p{font-size:10px}</style></head><body><h1>Wasatch Cycle Works · Product labels</h1><p>Print at actual size (100%). Cut around each label. Barcode values match the item records.</p>${labelRoot.current.outerHTML}</body></html>`;
+    iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><title>Wasatch Cycle Works barcode labels</title><style>@page{size:auto;margin:12mm}body{margin:0;font-family:Arial,sans-serif;color:#000;background:#fff}.barcode-label-sheet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5mm}.barcode-label{border:1px dashed #aaa;padding:4mm;text-align:center;break-inside:avoid;page-break-inside:avoid;min-height:31mm;display:flex;flex-direction:column;align-items:center;justify-content:center}.barcode-label strong{font-size:11px;line-height:1.3}.barcode-label>span{font-size:10px;margin:2mm 0}.barcode-label small{font-size:9px}.barcode-label svg{max-width:100%;height:auto;width:auto;min-height:22mm}h1{font-size:16px}p{font-size:10px}</style></head><body><h1>Wasatch Cycle Works · Product labels</h1><p>Print at actual size (100%). Cut around each label. Barcode values match the item records.</p>${labelRoot.current.outerHTML}</body></html>`;
     document.body.appendChild(iframe);
     setNotice("Print dialog opened. Choose actual size / 100% scale for scanning.");
   }
@@ -178,15 +180,15 @@ export function BarcodeLabels({ items, buttonLabel = "Print barcode labels" }: {
   return <>
     <button type="button" className="barcode-tool-button" disabled={!items.length} onClick={() => { setOpen(true); setNotice(""); }}>{buttonLabel}</button>
     <Modal title="Product barcode labels" open={open} onClose={() => setOpen(false)} wide>
-      <div className="barcode-label-controls"><label>Find items<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name, SKU, or barcode"/></label><label>Copies per item<input type="number" min={1} max={20} value={copies} onChange={(event) => setCopies(Number(event.target.value))}/></label></div>
-      <p>These Code 128 barcodes use the values stored on your products. Print on white paper, cut out the labels, and scan them in POS, inventory, or receiving.</p>
+      <div className="barcode-label-controls">{sellableIds&&<label>Label use<select value={scope} onChange={event=>{setScope(event.target.value);setSelected(null);}}><option value="pos">Retail / POS products</option><option value="all">All inventory items</option></select></label>}<label>Find items<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name, SKU, or barcode"/></label><label>Copies per item<input type="number" min={1} max={20} value={copies} onChange={(event) => setCopies(Number(event.target.value))}/></label></div>
+      <p>Retail / POS labels match products available for a sale. All inventory items also includes historical generic parts; their labels are marked inventory-only. Print at 100% on white paper and keep the white margins around each Code 128 barcode.</p>
       <div className="barcode-tool-actions"><button type="button" onClick={() => setSelected(null)}>Select all matching items</button><button type="button" onClick={() => setSelected([])}>Clear selection</button><button type="button" disabled={!labels.length || Boolean(issues.length) || !validCopies} onClick={printLabels}>Print {labels.length * repeat} labels</button></div>
       {!validCopies && <p className="barcode-tool-error" role="alert">Choose a whole number of copies from 1 to 20.</p>}
-      <div className="barcode-item-picker">{visible.map((item) => <label key={item.id}><input type="checkbox" checked={selected === null || selected.includes(item.id)} onChange={(event) => setSelected((current) => { const next = new Set(current ?? items.map((row) => row.id)); if (event.target.checked) next.add(item.id); else next.delete(item.id); return [...next]; })}/><span>{item.name}<small>{item.sku}</small></span></label>)}</div>
+      <div className="barcode-item-picker">{visible.map((item) => <label key={item.id}><input type="checkbox" checked={selected === null || selected.includes(item.id)} onChange={(event) => setSelected((current) => { const next = new Set(current ?? items.map((row) => row.id)); if (event.target.checked) next.add(item.id); else next.delete(item.id); return [...next]; })}/><span>{item.name}<small>{item.sku}</small>{sellableIds&&!sellableIds.includes(item.id)&&<small>Inventory only · not for POS</small>}</span></label>)}</div>
       {issues.length > 0 && <div className="barcode-tool-error" role="alert">{issues.map((issue) => <p key={issue}>{issue}</p>)}</div>}
       {notice && <p className="barcode-tool-status" role="status">{notice}</p>}
       {!labels.length && !issues.length && <p>No selected items match this search.</p>}
-      <div className="barcode-label-sheet" ref={labelRoot}>{labels.flatMap((item) => Array.from({ length: repeat }, (_, copy) => <BarcodeLabel key={`${item.id}-${copy}`} item={item}/>))}</div>
+      <div className="barcode-label-sheet" ref={labelRoot}>{labels.flatMap((item) => Array.from({ length: repeat }, (_, copy) => <BarcodeLabel key={`${item.id}-${copy}`} item={item} inventoryOnly={Boolean(sellableIds&&!sellableIds.includes(item.id))}/>))}</div>
     </Modal>
   </>;
 }
