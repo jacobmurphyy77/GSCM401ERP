@@ -13,7 +13,9 @@ test("a saved unpaid checkout does not appear paid or pickup-ready", () => {
   const view = deriveOrderTracking({ ...order, status: "placed", payment_status: "unpaid" });
   assert.equal(view.phase, "unpaid");
   assert.equal(view.stageIndex, 0);
-  assert.equal(view.milestones.find((row) => row.key === "paid").state, "pending");
+  assert.equal(view.milestones[0].label, "Payment received");
+  assert.equal(view.milestones[1].label, "Order placed");
+  assert.equal(view.milestones.find((row) => row.key === "paid").state, "current");
   assert.equal(view.milestones.find((row) => row.key === "ready").state, "pending");
 });
 

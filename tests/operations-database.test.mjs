@@ -23,10 +23,10 @@ test("returns, exchanges, and pickup transitions preserve stock, tax and authori
     const names = ['202611160001_erp_foundation.sql','202611160002_retail_parts.sql','202611160003_stripe_demo_checkout.sql'];
     const variants = new URL('../supabase/migrations/202611170004_bike_specific_components.sql', import.meta.url);
     if (existsSync(variants)) names.push('202611170004_bike_specific_components.sql');
-    names.push('202611170005_operations_workflows.sql','202611170005_operations_workflows.sql');
+    names.push('202611170005_operations_workflows.sql','202611170005_operations_workflows.sql','202611170009_inventory_receiving.sql','202611170009_inventory_receiving.sql');
     for (const name of names) await db.exec(readFileSync(new URL(`../supabase/migrations/${name}`, import.meta.url),'utf8').replace('create extension if not exists pgcrypto;',''));
     await db.query("insert into auth.users(id,email) values($1,'operator@example.test'),($2,'buyer-ops@example.test')",[staffId,customerId]);
-    await db.query("update public.profiles set role='manager' where id=$1",[staffId]);
+    await db.query("update public.profiles set role='manager',display_name='Receiving Manager' where id=$1",[staffId]);
     const store=(await db.query("select id from public.locations where name='Logan Storefront'")).rows[0].id;
     const warehouse=(await db.query("select id from public.locations where name='Logan Warehouse'")).rows[0].id;
     const customer=(await db.query("select id from public.customers where user_id=$1",[customerId])).rows[0].id;
@@ -107,6 +107,26 @@ test("returns, exchanges, and pickup transitions preserve stock, tax and authori
     assert.equal((await db.query('select status from public.purchase_orders where id=$1',[receivedFirst])).rows[0].status,'received');
     const paidAfterReceipt=(await db.query("select public.record_supplier_payment($1,6,'DEMO-AFTER-RECEIPT') result",[receivedFirst])).rows[0].result;
     assert.equal(paidAfterReceipt.status,'closed');assert.equal(paidAfterReceipt.amount_owed,0);
+
+    // Batch receiving and manual corrections require explicit confirmation,
+    // remain atomic, and attribute every movement to the signed-in employee.
+    await db.query('insert into public.inventory(item_id,location_id,on_hand,reserved,average_cost) values($1,$2,0,0,4) on conflict do nothing',[a,warehouse]);
+    const batchPo=(await db.query('select public.create_purchase_order($1,$2,$3::jsonb) id',[supplier,warehouse,JSON.stringify([{item_id:part,quantity:3,unit_cost:2},{item_id:a,quantity:2,unit_cost:4}])])).rows[0].id;
+    const partBeforeBatch=await stock(part,warehouse),batchMovements=await count('inventory_movements','reference_id=$1',[batchPo]);
+    await assert.rejects(db.query('select public.confirm_purchase_order_receipt($1,$2::jsonb)',[batchPo,JSON.stringify([{item_id:part,quantity:2,confirmed:false}])]),/Confirm the received quantity/);
+    assert.equal((await stock(part,warehouse)).on_hand,partBeforeBatch.on_hand);assert.equal(await count('inventory_movements','reference_id=$1',[batchPo]),batchMovements);
+    const batch=(await db.query('select public.confirm_purchase_order_receipt($1,$2::jsonb) result',[batchPo,JSON.stringify([{item_id:part,quantity:2,confirmed:true},{item_id:a,quantity:2,confirmed:true}])])).rows[0].result;
+    assert.equal(batch.status,'partially_received');assert.equal(batch.line_count,2);assert.equal(batch.received_by,staffId);
+    assert.equal((await stock(part,warehouse)).on_hand,partBeforeBatch.on_hand+2);
+    const receivedActors=(await db.query("select m.actor_id,p.display_name from public.inventory_movements m join public.profiles p on p.id=m.actor_id where m.reference_id=$1 order by m.item_id",[batchPo])).rows;
+    assert.equal(receivedActors.length,2);assert.ok(receivedActors.every(row=>row.actor_id===staffId&&row.display_name==='Receiving Manager'));
+    const beforeManual=await stock(part,warehouse);
+    await assert.rejects(db.query('select public.confirm_manual_inventory_adjustment($1,$2,1,false)',[part,warehouse]),/Confirm the manual inventory quantity/);
+    assert.equal((await stock(part,warehouse)).on_hand,beforeManual.on_hand);
+    const manualOnHand=(await db.query('select public.confirm_manual_inventory_adjustment($1,$2,1,true) on_hand',[part,warehouse])).rows[0].on_hand;
+    assert.equal(manualOnHand,beforeManual.on_hand+1);
+    const manualMovement=(await db.query("select m.reason_code,m.actor_id,p.display_name from public.inventory_movements m join public.profiles p on p.id=m.actor_id where m.item_id=$1 and m.location_id=$2 and m.reason_code='MANUAL_ADJUSTMENT' order by m.created_at desc limit 1",[part,warehouse])).rows[0];
+    assert.deepEqual(manualMovement,{reason_code:'MANUAL_ADJUSTMENT',actor_id:staffId,display_name:'Receiving Manager'});
 
     await as('authenticated',customerId);
     await assert.rejects(refund(original.order_id,a),/Staff access/);

@@ -70,7 +70,7 @@ export function deriveOrderTracking(order: OrderTrackingData): OrderTrackingView
   let phase: OrderTrackingView["phase"] = "unpaid";
   let tone: OrderTrackingView["tone"] = "normal";
   let title = "Finish your checkout";
-  let description = "Your order is saved. Complete secure checkout to confirm payment.";
+  let description = "Checkout is awaiting payment. Fulfillment has not started.";
   if (paid) {
     stageIndex = order.status === "placed" ? 1 : 2;
     phase = stageIndex === 1 ? "confirmed" : "preparing";
@@ -118,8 +118,8 @@ export function deriveOrderTracking(order: OrderTrackingData): OrderTrackingView
     return matching.length ? matching[matching.length - 1].occurred_at : null;
   };
   const definitions = [
-    { key: "placed", label: "Order placed", occurredAt: validTrackingDate(order.requested_at), detail: "Saved in your account" },
-    { key: "paid", label: "Payment confirmed", occurredAt: null, detail: paid ? (order.is_demo_payment ? "Stripe test payment received" : "Payment recorded") : "Awaiting successful payment" },
+    { key: "paid", label: "Payment received", occurredAt: null, detail: paid ? (order.is_demo_payment ? "Stripe test payment received" : "Payment recorded") : "Awaiting successful payment" },
+    { key: "placed", label: "Order placed", occurredAt: paid ? validTrackingDate(order.requested_at) : null, detail: paid ? "Released to fulfillment" : "Begins after payment" },
     { key: "preparing", label: "Preparing", occurredAt: stageIndex >= 2 ? firstMatchingEvent(["processing"]) : null, detail: phase === "backorder" ? "Waiting for stock or a build" : phase === "exception" ? "Store is reviewing an exception" : "Picking stock and preparing pickup" },
     { key: "fulfilled", label: "Items picked", occurredAt: stageIndex >= 3 ? validTrackingDate(order.fulfilled_at) : null, detail: "Inventory fulfillment before the pickup handoff" },
     { key: "packed", label: "Packed", occurredAt: stageIndex >= 4 ? firstMatchingEvent(["packed"]) : null, detail: "Packing before transfer or pickup" },
@@ -132,7 +132,7 @@ export function deriveOrderTracking(order: OrderTrackingData): OrderTrackingView
     state: terminal ? (index === 0 && Boolean(validTrackingDate(order.requested_at)) ? "complete" : "pending") : index < stageIndex || (index === 7 && stageIndex === 7) ? "complete" : index === stageIndex ? "current" : "pending",
   }));
   if (terminal) milestones = [
-    { key: "placed", label: "Order placed", state: validTrackingDate(order.requested_at) ? "complete" : "pending", occurredAt: validTrackingDate(order.requested_at), detail: "Saved in your account" },
+    { key: "paid", label: "Payment received", state: paid ? "complete" : "pending", occurredAt: null, detail: paid ? "Payment recorded" : "Payment was not completed" },
     { key: phase, label: phase === "refunded" ? "Payment refunded" : "Order cancelled", state: "current", occurredAt: null,
       detail: phase === "refunded" ? "Refund status recorded" : paid ? "Payment remains marked paid; contact the store" : "Order will not be prepared" },
   ];

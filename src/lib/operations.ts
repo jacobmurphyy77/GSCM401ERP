@@ -1,5 +1,5 @@
 export type RecordRow = Record<string, unknown>;
-export type TaskModule = "overview" | "pos" | "inventory" | "orders" | "returns" | "production" | "purchasing" | "mrp" | "reports" | "shipments";
+export type TaskModule = "overview" | "pos" | "inventory" | "receiving" | "orders" | "returns" | "production" | "purchasing" | "mrp" | "reports" | "shipments";
 export type OperationTask = { id: string; module: TaskModule; title: string; detail: string; urgent: boolean; recordId?: string };
 export type OperationsSource = { items: RecordRow[]; locations: RecordRow[]; inventory: RecordRow[]; orders: RecordRow[]; purchaseOrders: RecordRow[]; workOrders: RecordRow[]; mrp: RecordRow[]; shipments: RecordRow[] };
 const number = (value: unknown) => Number(value ?? 0);
@@ -23,7 +23,7 @@ export function operationTasks(data: OperationsSource): OperationTask[] {
   for (const po of data.purchaseOrders) {
     if(po.delivery_recorded===false&&["sent","partially_received"].includes(String(po.status)))tasks.push({id:`send-${po.id}`,module:"purchasing",title:`Send PO-${po.po_number}`,detail:"Review the PO document, send it to the supplier, and record the sending confirmation.",urgent:false,recordId:String(po.id)});
     const outstanding = lines(po.purchase_order_lines).reduce((sum, line) => sum + Math.max(0, number(line.quantity_ordered) - number(line.quantity_received)), 0);
-    if (outstanding && !["closed", "cancelled"].includes(String(po.status))) tasks.push({ id: `po-${po.id}`, module: "purchasing", title: `Receive PO-${po.po_number}`, detail: `${outstanding} units outstanding · expected ${po.expected_at ?? "receipt date not set"}.`, urgent: Boolean(po.expected_at && String(po.expected_at).slice(0,10) < new Date().toISOString().slice(0,10)), recordId: String(po.id) });
+    if (outstanding && !["closed", "cancelled"].includes(String(po.status))) tasks.push({ id: `po-${po.id}`, module: "receiving", title: `Receive PO-${po.po_number}`, detail: `${outstanding} units outstanding · expected ${po.expected_at ?? "receipt date not set"}.`, urgent: Boolean(po.expected_at && String(po.expected_at).slice(0,10) < new Date().toISOString().slice(0,10)), recordId: String(po.id) });
   }
   for (const work of data.workOrders) if (["released", "in_progress"].includes(String(work.status))) tasks.push({ id: `work-${work.id}`, module: "production", title: `Complete WO-${work.work_number}`, detail: `${itemName(work.item_id)} · ${number(work.quantity_started)} started. Record good output and quality losses.`, urgent: false, recordId: String(work.id) });
   const planned = new Map<string, { row: RecordRow; quantity: number }>();

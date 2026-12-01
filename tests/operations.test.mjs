@@ -8,7 +8,7 @@ const {operationTasks,readAllRows}=await import(`data:text/javascript;base64,${B
 const base={items:[],locations:[],inventory:[],orders:[],purchaseOrders:[],workOrders:[],mrp:[],shipments:[]};
 test('queues count actionable stored orders, outstanding PO units and unfinished builds',()=>{
  const tasks=operationTasks({...base,orders:[{id:'a',order_number:10,status:'confirmed',payment_status:'paid'},{id:'b',status:'placed',payment_status:'unpaid'},{id:'c',status:'closed',payment_status:'paid'}],purchaseOrders:[{id:'p',po_number:5,status:'sent',expected_at:'2099-12-31',purchase_order_lines:[{quantity_ordered:10,quantity_received:6}]}],workOrders:[{id:'w',work_number:3,status:'released',quantity_started:2}]});
- assert.equal(tasks.length,3);assert.equal(tasks.filter(x=>x.module==='orders').length,1);assert.match(tasks.find(x=>x.module==='purchasing').detail,/4 units/);
+ assert.equal(tasks.length,3);assert.equal(tasks.filter(x=>x.module==='orders').length,1);assert.match(tasks.find(x=>x.module==='receiving').detail,/4 units/);
 });
 test('empty storefront component bins and superseded generic stock do not create false shortage tasks',()=>{
  const tasks=operationTasks({...base,items:[{id:'generic',item_type:'component',component_family:'BAR',reorder_point:20},{id:'variant',item_type:'component',compatible_bike_id:'bike',component_family:'BAR',reorder_point:5}],locations:[{id:'front',location_type:'storefront'},{id:'back',location_type:'warehouse'}],inventory:[{item_id:'variant',location_id:'front',available:0,reserved:0},{item_id:'generic',location_id:'back',available:0,reserved:0},{item_id:'variant',location_id:'back',available:3,reserved:1}]});

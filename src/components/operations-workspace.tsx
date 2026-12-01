@@ -16,17 +16,19 @@ import { ReportsWorkspace } from "./reports-workspace";
 import { ProcurementSettings } from "./procurement-settings";
 import { PurchaseOrderDocument } from "./purchase-order-document";
 import { OrdersWorkspace, OrderJourneyDrawer, orderNextStep, type EmployeeOrder, type OrderAction } from "./orders-workspace";
+import { ReceivingWorkspace } from "./receiving-workspace";
 
 type Row = Record<string, unknown>;
 type Item = { id: string; sku: string; name: string; sale_price: number; standard_cost: number; item_type: string; barcode: string; supplier_id?: string; reorder_point?: number; component_family?: string | null; compatible_bike_id?: string | null; lead_time_days?: number; ordering_cost?: number; annual_holding_cost?: number };
 type Location = { id: string; name: string; city: string; location_type: string; tax_rate: number; postal_code?: string };
 type Customer = { id: string; name: string; email: string };
 type Supplier = { id: string; name: string };
+type EmployeeProfile = { id: string; display_name: string };
 type ModuleKey = TaskModule | "barcodes" | "employees" | "system";
 
-const modules: { id: ModuleKey; label: string }[] = [
+const modules: { id: ModuleKey; label: string; subtab?: boolean }[] = [
   { id: "overview", label: "Overview" }, { id: "pos", label: "Point of sale" },
-  { id: "inventory", label: "Inventory" }, { id: "orders", label: "Sales orders" }, { id: "returns", label: "Returns" },
+  { id: "inventory", label: "Inventory" }, { id: "receiving", label: "Receiving", subtab: true }, { id: "orders", label: "Sales orders" }, { id: "returns", label: "Returns" },
   { id: "production", label: "Production" }, { id: "purchasing", label: "Purchasing" },
   { id: "mrp", label: "MRP" }, { id: "reports", label: "Reports" }, { id: "shipments", label: "Shipments" },
   { id: "barcodes", label: "Barcode labels" }, { id: "employees", label: "Team access" }, { id: "system", label: "System & tools" },
@@ -49,7 +51,9 @@ export default function OperationsWorkspace() {
   const [items, setItems] = useState<Item[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [employeeProfiles, setEmployeeProfiles] = useState<EmployeeProfile[]>([]);
   const [inventory, setInventory] = useState<Row[]>([]);
+  const [inventoryMovements, setInventoryMovements] = useState<Row[]>([]);
   const [orders, setOrders] = useState<Row[]>([]);
   const [mrp, setMrp] = useState<Row[]>([]);
   const [, setPnl] = useState<Row[]>([]);
@@ -98,9 +102,6 @@ export default function OperationsWorkspace() {
   const [lastReceipt, setLastReceipt] = useState<Row | null>(null);
   const [exchangeItem, setExchangeItem] = useState("");
   const [exchangeQuantity, setExchangeQuantity] = useState(1);
-  const [scanReceiveOrder, setScanReceiveOrder] = useState("");
-  const [scanReceiveItem, setScanReceiveItem] = useState("");
-  const [scanReceiveQuantity, setScanReceiveQuantity] = useState(1);
   const [operationsReady, setOperationsReady] = useState(false);
   const [dispatchReady,setDispatchReady]=useState(false);
   const mutationInProgress = useRef(false);
@@ -119,18 +120,20 @@ export default function OperationsWorkspace() {
   const refresh = useCallback(async () => {
     const version=++refreshVersion.current;
     setRefreshing(true);
-    const [itemResult, locationResult, customerResult, stockResult, orderResult, mrpResult, pnlResult, turnoverResult, supplierResult, supplierChoicesResult, poResult, workResult, returnResult, shipmentResult, discountResult, dispatchResult, readiness, snapshotResult] = await Promise.all([
+    const [itemResult, locationResult, customerResult, employeeResult, stockResult, movementResult, orderResult, mrpResult, pnlResult, turnoverResult, supplierResult, supplierChoicesResult, poResult, workResult, returnResult, shipmentResult, discountResult, dispatchResult, readiness, snapshotResult] = await Promise.all([
       supabase.from("items").select("*").eq("active", true).order("name"),
       supabase.from("locations").select("id,name,city,location_type,tax_rate,postal_code").eq("active", true).order("name"),
       supabase.from("customers").select("id,name,email").order("name"),
+      readAllRows((from,to) => supabase.from("profiles").select("id,display_name").order("display_name").range(from,to)),
       supabase.from("inventory_by_location").select("*").order("location_name"),
-      readAllRows((from,to) => supabase.from("sales_orders").select("id,order_number,status,payment_status,total,discount_amount,tax_amount,requested_at,fulfilled_at,is_demo_payment,estimated_available_at,pickup,location_id,shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at)),sales_order_lines(item_id,quantity,reserved_quantity,fulfilled_quantity,items(name))").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("inventory_movements").select("id,item_id,location_id,quantity_delta,reason_code,reference_type,reference_id,actor_id,created_at").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("sales_orders").select("id,order_number,customer_id,status,payment_status,subtotal,total,discount_amount,tax_amount,requested_at,fulfilled_at,is_demo_payment,estimated_available_at,pickup,location_id,shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at)),sales_order_lines(item_id,quantity,unit_price,reserved_quantity,fulfilled_quantity,items(name,sku))").order("created_at", { ascending: false }).range(from,to)),
       supabase.from("mrp_four_weeks").select("*", { count: "exact" }).order("order_by_date"),
       supabase.from("profit_and_loss").select("*", { count: "exact" }).order("month", { ascending: false }).limit(12),
       supabase.from("inventory_turnover").select("*", { count: "exact" }),
       supabase.from("supplier_scorecard").select("*", { count: "exact" }),
       supabase.from("suppliers").select("id,name").eq("active", true).order("name"),
-      readAllRows((from,to) => supabase.from("purchase_orders").select("id,po_number,supplier_id,location_id,status,expected_at,received_at,amount,purchase_order_lines(id,item_id,quantity_ordered,quantity_received,unit_cost)").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("purchase_orders").select("id,po_number,supplier_id,location_id,status,ordered_at,expected_at,received_at,amount,created_by,purchase_order_lines(id,item_id,quantity_ordered,quantity_received,unit_cost)").order("created_at", { ascending: false }).range(from,to)),
       readAllRows((from,to) => supabase.from("production_orders").select("id,work_number,item_id,location_id,quantity_started,quantity_good,quantity_scrapped,status,started_at,finished_at,quality_reason,rolled_up_cost").order("created_at", { ascending: false }).range(from,to)),
       readAllRows((from,to) => supabase.from("returns").select("id,order_id,item_id,location_id,quantity,reason_code,disposition,refund_amount,created_at,items(name),sales_orders(order_number)").order("created_at", { ascending: false }).range(from,to)),
       readAllRows((from,to) => supabase.from("shipments").select("id,order_id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at),sales_orders(order_number)").order("updated_at", { ascending: false }).range(from,to)),
@@ -144,7 +147,7 @@ export default function OperationsWorkspace() {
     if (snapshotResult.error || !snapshotResult.data) setSupplyError('The live supply check could not refresh. Use Refresh to retry.');
     else { setSupplySnapshot(snapshotResult.data as PlanSnapshot); setSupplyError(''); }
     setDispatchReady(!dispatchResult.error);
-    const failed = [itemResult,locationResult,customerResult,stockResult,orderResult,mrpResult,pnlResult,turnoverResult,supplierResult,supplierChoicesResult,poResult,workResult,returnResult,shipmentResult].filter((result) => result.error);
+    const failed = [itemResult,locationResult,customerResult,employeeResult,stockResult,movementResult,orderResult,mrpResult,pnlResult,turnoverResult,supplierResult,supplierChoicesResult,poResult,workResult,returnResult,shipmentResult].filter((result) => result.error);
     if (failed.length) setNotice(`Some workspace data could not refresh: ${failed[0].error?.message}`);
     else setWorkspaceUpdatedAt(new Date().toISOString());
     if (itemResult.data) setItems(itemResult.data as Item[]);
@@ -165,7 +168,9 @@ export default function OperationsWorkspace() {
       setSelectedBike((current) => current || rows.find((row) => row.item_type === "bike")?.id || "");
     }
     if (customerResult.data) setCustomers(customerResult.data as Customer[]);
+    if (employeeResult.data) setEmployeeProfiles(employeeResult.data as EmployeeProfile[]);
     if (stockResult.data) setInventory(stockResult.data as Row[]);
+    if (movementResult.data) setInventoryMovements(movementResult.data as Row[]);
     if (orderResult.data) setOrders(orderResult.data as Row[]);
     if (mrpResult.data) setMrp(mrpResult.data as Row[]);
     if (pnlResult.data) setPnl(pnlResult.data as Row[]);
@@ -282,9 +287,12 @@ export default function OperationsWorkspace() {
     setNotice(error?.message??"Purchase order created. Review its document and send it to the supplier."); if(!error) { setPlannedOrderId(null); setDocumentOrderId(String(data)); await refresh(); }
   }
 
-  async function receivePurchaseOrder(orderId:string,itemId:string,remaining:number) {
-    const {error}=await supabase.rpc("receive_purchase_order",{p_order_id:orderId,p_item_id:itemId,p_quantity:remaining});
-    setNotice(error?.message??"Purchase receipt posted to inventory."); if(!error) {setWorkHandoff({text:"Purchase receipt saved. Components are now in warehouse inventory. Review pending builds or prepare customer orders.",module:"production",label:"Continue to production"}); await refresh();}
+  async function receivePurchaseDelivery(orderId:string,lines:{item_id:string;quantity:number;confirmed:true}[]) {
+    const {data,error}=await supabase.rpc("confirm_purchase_order_receipt",{p_order_id:orderId,p_lines:lines});
+    if(error)throw new Error(error.message);
+    setNotice(`${Number(data?.line_count??lines.length)} confirmed ${Number(data?.line_count??lines.length)===1?'item':'items'} added to inventory.`);
+    setWorkHandoff({text:"Purchase receipt saved. Confirmed quantities are now in inventory and attributed to you.",module:"production",label:"Continue to production"});
+    await refresh();
   }
 
   async function createProductionOrder() {
@@ -301,6 +309,12 @@ export default function OperationsWorkspace() {
   async function adjustStock() {
     const { data, error } = await supabase.rpc("adjust_inventory", { p_item_id: adjustItem, p_location_id: adjustLocation, p_delta: Number(adjustDelta), p_reason: adjustReason });
     setNotice(error?.message ?? `Inventory adjusted. New on-hand: ${data}.`); if (!error) await refresh();
+  }
+
+  async function manuallyAdjustStock(itemId:string,locationId:string,delta:number) {
+    const {data,error}=await supabase.rpc("confirm_manual_inventory_adjustment",{p_item_id:itemId,p_location_id:locationId,p_delta:delta,p_confirmed:true});
+    if(error)throw new Error(error.message);
+    setNotice(`Manual inventory adjustment confirmed. New on-hand: ${data}.`);await refresh();
   }
 
   async function transferStock() {
@@ -397,6 +411,18 @@ export default function OperationsWorkspace() {
     } finally { await refresh(); }
   }
 
+  async function sendOrderReceipt(orderId:string){
+    setNotice("");
+    const {data,error}=await supabase.functions.invoke("send-order-receipt",{body:{order_id:orderId}});
+    if(error){
+      let message="The receipt could not be sent. Check email delivery configuration and try again.";
+      if(error.context instanceof Response){try{const failure=await error.context.json();message=failure.error??failure.message??message;}catch{/* Use the safe fallback. */}}
+      throw new Error(message);
+    }
+    if(!data?.sent)throw new Error(data?.error??"The receipt could not be sent.");
+    setNotice(data.message??"Receipt emailed to the customer.");
+  }
+
   async function exchangeSale() {
     if (!returnOrder || !returnItem || !exchangeItem) return setNotice("Select the original order, returned item, and replacement product.");
     setBusy(true);
@@ -409,19 +435,6 @@ export default function OperationsWorkspace() {
     const item=findBarcodeItem(items,value);
     if(!item) throw new Error("No inventory item matches this barcode.");
     setAdjustItem(item.id);setNotice(`${item.name} selected for inventory adjustment.`);
-  }
-
-  function selectReceivingBarcode(value: string) {
-    const item=findBarcodeItem(items,value);
-    const po=purchaseOrders.find((row)=>row.id===scanReceiveOrder);
-    const line=((po?.purchase_order_lines as Row[] | undefined)??[]).find((row)=>row.item_id===item?.id && Number(row.quantity_received)<Number(row.quantity_ordered));
-    if(!item||!line) throw new Error("This item has no outstanding quantity on the selected purchase order.");
-    setScanReceiveItem(item.id);setScanReceiveQuantity(1);setNotice(`${item.name} scanned. Confirm the quantity to receive.`);
-  }
-
-  async function receiveScannedItem() {
-    if(!scanReceiveOrder||!scanReceiveItem) return setNotice("Choose a PO and scan an item first.");
-    setBusy(true);await receivePurchaseOrder(scanReceiveOrder,scanReceiveItem,scanReceiveQuantity);setBusy(false);setScanReceiveItem("");
   }
 
   if (!authReady || (session && (profileLoading || !profile || profileOwner !== session.user.id))) return <main className="auth-page"><section className="auth-card"><Brand/><h1>Employee workspace</h1><p role="status">Checking your account and employee access…</p>{notice && <p className="notice">{notice}</p>}{notice && <button className="secondary" onClick={() => void supabase.auth.signOut()}>Sign in again</button>}<Link href="/" className="link-button">Back to the shop</Link></section></main>;
@@ -453,7 +466,7 @@ export default function OperationsWorkspace() {
     <main className="erp-shell">
       <aside className="sidebar">
         <Link href="/" className="sidebar-brand" aria-label="Back to Wasatch Cycle Works store"><Brand compact/></Link><span className="workspace-label">OPERATIONS WORKSPACE</span>
-        {isStaff ? <nav aria-label="ERP modules">{visibleModules.map((entry) => <div className={`nav-entry${module===entry.id?" active":""}`} key={entry.id}><button className={module===entry.id?"nav-item selected":"nav-item"} onClick={() => {setPlannedOrderId(null);setModule(entry.id);setFocusRecord(null);setSearch("");}}>{entry.label}</button><TaskBadge module={entry.id} label={entry.label} tasks={tasks} onNavigate={goTo}/></div>)}</nav> : <div className="customer-nav">Customer pickup store</div>}
+        {isStaff ? <nav aria-label="ERP modules">{visibleModules.map((entry) => <div className={`nav-entry${entry.subtab?" nav-subentry":""}${module===entry.id?" active":""}`} key={entry.id}><button className={module===entry.id?"nav-item selected":"nav-item"} onClick={() => {setPlannedOrderId(null);setModule(entry.id);setFocusRecord(null);setSearch("");}}>{entry.label}</button><TaskBadge module={entry.id} label={entry.label} tasks={tasks} onNavigate={goTo}/></div>)}</nav> : <div className="customer-nav">Customer pickup store</div>}
         <div className="side-user"><span className="avatar">{(profile?.display_name as string)?.slice(0,1)?.toUpperCase() || "U"}</span><div><strong>{profile?.display_name as string || session.user.email}</strong><span>{label(profile?.role)}</span></div></div>
         <Link href="/" className="sidebar-shop-link">← Customer storefront</Link><button className="link-button" onClick={() => supabase.auth.signOut()}>Sign out</button>
       </aside>
@@ -465,17 +478,18 @@ export default function OperationsWorkspace() {
         {plannedOrderId && <section className="order-context" aria-label="Linked work draft"><p>This new {module === 'purchasing' ? 'purchase' : 'build'} will be linked to order {String(orders.find(order => order.id === plannedOrderId)?.order_number ?? '')}.</p><button className="link-button" onClick={() => setPlannedOrderId(null)}>Make this general work instead</button></section>}
         <>
           {focusRecord && <div className="focused-record"><span>Showing the selected task record</span><button className="link-button" onClick={()=>setFocusRecord(null)}>Show all records</button></div>}
-          {!["overview","reports","barcodes","employees","system"].includes(module) && <div className="workspace-tools"><input aria-label="Search current workspace" value={search} onChange={(e)=>setSearch(e.target.value)} placeholder="Search items, orders, locations, or barcodes"/><button className="secondary" onClick={()=>void refresh()}>Refresh data</button></div>}
+          {!["overview","reports","barcodes","employees","system"].includes(module) && <div className="workspace-tools"><input aria-label="Search current workspace" value={search} onChange={(e)=>setSearch(e.target.value)} placeholder={module==="orders"?"Search by order number, SKU, or location":"Search items, orders, locations, or barcodes"}/><button className="secondary" onClick={()=>void refresh()}>Refresh data</button></div>}
           {module === "overview" && <OperationsOverview orders={orders as unknown as EmployeeOrder[]} workOrders={workOrders as unknown as PlanWork[]} tasks={tasks} snapshot={supplySnapshot} error={supplyError} onNavigate={goTo} onOpenOrder={openOrderJourney} onPlanAction={reviewSupplyAction} onRefresh={() => void refresh()} updatedAt={workspaceUpdatedAt} refreshing={refreshing}/>}
           {module === "pos" && <div className="split-grid"><section className="panel"><div className="panel-heading"><div><h2>New sale</h2><p>Scan a printed barcode or add products by name.</p></div></div><label>Storefront<select value={selectedLocation} onChange={(e) => setSelectedLocation(e.target.value)}>{locations.filter((row) => row.location_type === "storefront").map((row) => <option key={row.id} value={row.id}>{row.name} · {(row.tax_rate*100).toFixed(2)}% tax</option>)}</select></label><label>Scan barcode<input value={barcode} onChange={(e) => setBarcode(e.target.value)} onKeyDown={(e) => { if(e.key==="Enter"){e.preventDefault();void scanBarcode(barcode).catch(()=>{});} }} placeholder="Scan or enter barcode, then press Enter" /></label><div className="workspace-tools"><BarcodeScanner onScan={scanBarcode} title="Scan to add to sale" buttonLabel="Scan with camera"/><select aria-label="Filter products by bike" value={posBikeFilter} onChange={(e)=>setPosBikeFilter(e.target.value)}><option value="">All bike types</option>{items.filter((item)=>item.item_type==="bike").map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><div className="product-grid">{posItems.map((item) => <button className="product-card" key={item.id} onClick={() => setCart((current) => ({...current,[item.id]:(current[item.id]??0)+1}))}><span>{item.name}</span><strong>{money(item.sale_price)}</strong><small>{item.sku}</small></button>)}</div></section><section className="panel"><h2>Current cart</h2>{cartRows.length ? cartRows.map((item)=><div className="cart-row" key={item.id}><span>{item.name}<small>{money(item.sale_price)} each</small></span><div><button aria-label={`Remove one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:Math.max(0,(c[item.id]??0)-1)}))}>−</button><b>{cart[item.id]}</b><button aria-label={`Add one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:(c[item.id]??0)+1}))}>+</button></div></div>):<p className="muted">Add a bike to begin.</p>}<label>Customer<select value={selectedCustomer} onChange={(e)=>setSelectedCustomer(e.target.value)}><option value="">Guest sale</option>{customers.map((customer)=><option key={customer.id} value={customer.id}>{customer.name} · {customer.email}</option>)}</select></label><label>Discount code<input value={discountCode} onChange={(e)=>setDiscountCode(e.target.value.toUpperCase())} placeholder="WRIGHTISCOOL" /></label><div className="totals"><span>Subtotal</span><strong>{money(subtotal)}</strong><span>Discount</span><strong>−{money(discountPreview)}</strong><span>Tax · {((store?.tax_rate??0)*100).toFixed(2)}%</span><strong>{money((subtotal-discountPreview)*(store?.tax_rate??0))}</strong><span>Total</span><strong>{money(subtotal-discountPreview+(subtotal-discountPreview)*(store?.tax_rate??0))}</strong></div><button className="primary full" disabled={busy||!cartRows.length} onClick={()=>void runMutation(checkout)}>{busy?"Processing…":"Complete sale"}</button><p className="footnote">The {promoPercent}% code is first order only and is validated by the database at checkout.</p>{lastReceipt && <section className="pos-receipt"><h3>Receipt · Order {String(lastReceipt.order_number)}</h3><p>{String(lastReceipt.created_at)}</p>{((lastReceipt.sales_order_lines as Row[])??[]).map((line,index)=><p key={index}>{String((line.items as Row)?.name)} · {String(line.quantity)} × {money(line.unit_price)}</p>)}<div className="totals"><span>Subtotal</span><b>{money(lastReceipt.subtotal)}</b><span>Discount</span><b>−{money(lastReceipt.discount_amount)}</b><span>Tax</span><b>{money(lastReceipt.tax_amount)}</b><span>Paid</span><b>{money(lastReceipt.total)}</b></div></section>}</section></div>}
           {module === "inventory" && <>
-            <section className="panel"><div className="panel-heading"><div><h2>Inventory by location</h2><p>On hand, reserved, available, and weighted average value.</p></div><button className="secondary" onClick={refresh}>Refresh</button></div><Rows rows={inventory.filter(matches)} columns={[["item_name","Item"],["location_name","Location"],["on_hand","On hand"],["reserved","Reserved"],["available","Available"],["inventory_value","Value"]]} moneyColumns={["inventory_value"]} /></section>
+            <section className="panel"><div className="panel-heading"><div><h2>Inventory by item</h2><p>Select an item to view its location balances, make a confirmed manual adjustment, and review complete inventory activity.</p></div><button className="secondary" onClick={refresh}>Refresh</button></div><InventoryByItem rows={inventory.filter(matches)} movements={inventoryMovements} locations={locations} employees={employeeProfiles} busy={busy} onManualAdjust={(itemId,locationId,delta)=>runMutation(()=>manuallyAdjustStock(itemId,locationId,delta))}/></section>
             <div className="split-grid">
               <section className="panel"><h2>Cycle count or damage adjustment</h2><p className="muted">Scan an item, confirm its location, and post a reason-coded adjustment.</p><BarcodeScanner title="Scan inventory item" onScan={selectInventoryBarcode}/><label>Item<select value={adjustItem} onChange={(e)=>setAdjustItem(e.target.value)}>{items.map((item)=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select></label><label>Location<select value={adjustLocation} onChange={(e)=>setAdjustLocation(e.target.value)}>{locations.map((location)=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>Quantity change<input type="number" value={adjustDelta} onChange={(e)=>setAdjustDelta(Number(e.target.value))} /></label><label>Reason<select value={adjustReason} onChange={(e)=>setAdjustReason(e.target.value)}><option value="CYCLE_COUNT">Cycle count</option><option value="DAMAGE">Damage</option><option value="SHRINK">Shrink</option><option value="CORRECTION">Correction</option></select></label><button className="primary" onClick={()=>void runMutation(adjustStock)}>Post adjustment</button></section>
               <section className="panel"><h2>Location transfer</h2><p className="muted">Move stock while preserving its weighted average cost.</p><label>Item<select value={transferItem} onChange={(e)=>setTransferItem(e.target.value)}>{items.map((item)=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select></label><label>From<select value={transferFrom} onChange={(e)=>setTransferFrom(e.target.value)}>{locations.map((location)=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>To<select value={transferTo} onChange={(e)=>setTransferTo(e.target.value)}>{locations.map((location)=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>Quantity<input type="number" min="1" value={transferQuantity} onChange={(e)=>setTransferQuantity(Number(e.target.value))} /></label><button className="primary" onClick={()=>void runMutation(transferStock)}>Post transfer</button></section>
             </div>
           </>}
-          {module === "orders" && <OrdersWorkspace focusedOrderId={activeOrderId} orders={orders.filter(matches) as unknown as EmployeeOrder[]} locations={locations} busy={busy} onOpen={openOrderJourney} onAdvance={(id,action)=>runMutation(()=>advanceOrder(id,action))}/>}
+          {module === "receiving" && <ReceivingWorkspace orders={purchaseOrders.filter(matches)} items={items} locations={locations} suppliers={supplierChoices} employees={employeeProfiles} busy={busy} onReceive={(orderId,lines)=>runMutation(()=>receivePurchaseDelivery(orderId,lines))} onView={setDocumentOrderId}/>}
+          {module === "orders" && <OrdersWorkspace focusedOrderId={activeOrderId} orders={orders.filter(row=>!focusRecord||[row.id,row.order_id].includes(focusRecord)) as unknown as EmployeeOrder[]} locations={locations} items={items} customers={customers} search={search} busy={busy} onOpen={openOrderJourney} onAdvance={(id,action)=>runMutation(()=>advanceOrder(id,action))} onSendReceipt={(id)=>runMutation(()=>sendOrderReceipt(id))}/>}
           {module === "returns" && <>
             <div className="split-grid"><section className="panel"><h2>Process return or exchange</h2><p className="muted">Select a fulfilled sale, returned item, disposition, and reason code.</p><label>Original order<select value={returnOrder} onChange={(e)=>{setReturnOrder(e.target.value);setReturnItem("");}}><option value="">Select an order</option>{fulfilledOrders.map((order)=><option key={String(order.id)} value={String(order.id)}>Order {String(order.order_number)} · {money(order.total)}</option>)}</select></label><label>Item<select value={returnItem} onChange={(e)=>setReturnItem(e.target.value)}><option value="">Select an item</option>{returnLines.map((line)=><option key={String(line.item_id)} value={String(line.item_id)}>{String((line.items as {name?:string}|null)?.name??itemName(line.item_id))} · sold {String(line.fulfilled_quantity??line.quantity)}</option>)}</select></label><label>Quantity<input type="number" min="1" value={returnQuantity} onChange={(e)=>setReturnQuantity(Number(e.target.value))} /></label><label>Reason code<input value={returnReason} onChange={(e)=>setReturnReason(e.target.value.toUpperCase().replaceAll(" ","_"))} /></label><label>Disposition<select value={returnDisposition} onChange={(e)=>setReturnDisposition(e.target.value)}><option value="restock">Restock</option><option value="quarantine">Quarantine</option><option value="scrap">Scrap</option><option value="exchange" disabled={!operationsReady}>Exchange</option></select></label><button className="primary" disabled={busy||!returnOrder||!returnItem||returnDisposition==="exchange"} onClick={()=>void runMutation(processReturn)}>Record return</button>{returnDisposition==="exchange" && <><label>Replacement product<select value={exchangeItem} onChange={(e)=>setExchangeItem(e.target.value)}><option value="">Select a replacement</option>{retailItems.map((item)=><option key={item.id} value={item.id}>{item.name} · {money(item.sale_price)}</option>)}</select></label><label>Replacement quantity<input type="number" min="1" value={exchangeQuantity} onChange={(e)=>setExchangeQuantity(Number(e.target.value))}/></label><button className="primary" disabled={busy||!returnOrder||!returnItem||!exchangeItem} onClick={()=>void runMutation(exchangeSale)}>Complete exchange</button></>}</section><section className="panel"><h2>Recent returns</h2><Rows rows={returns} columns={[["order_number","Order"],["item_name","Item"],["quantity","Qty"],["reason_code","Reason"],["disposition","Disposition"],["refund_amount","Refund"]]} moneyColumns={["refund_amount"]} /></section></div>
           </>}
@@ -491,7 +505,7 @@ export default function OperationsWorkspace() {
           {module === "purchasing" && <>
             <ProcurementSettings onChanged={()=>void refresh()}/>
             <div className="split-grid"><section className="panel"><h2>Create purchase order</h2><p className="muted">Supplier lead time sets the expected receipt date.</p><label>Supplier<select value={selectedSupplier} onChange={(e)=>setSelectedSupplier(e.target.value)}>{supplierChoices.map((supplier)=><option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label><label>Warehouse<select value={selectedWarehouse} onChange={(e)=>setSelectedWarehouse(e.target.value)}>{locations.filter((location)=>location.location_type==="warehouse").map((location)=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>Component<select value={selectedComponent} onChange={(e)=>{setSelectedComponent(e.target.value);const item=items.find((row)=>row.id===e.target.value);if(item?.supplier_id)setSelectedSupplier(item.supplier_id);}}>{items.filter((item)=>item.item_type==="component").map((item)=><option key={item.id} value={item.id}>{item.name} · {money(item.standard_cost)} each</option>)}</select></label><label>Quantity<input type="number" min="1" value={purchaseQuantity} onChange={(e)=>setPurchaseQuantity(Number(e.target.value))} /></label><button className="primary" onClick={()=>void runMutation(createPurchaseOrder)}>Create purchase order</button></section><section className="panel"><h2>Supplier scorecard</h2><Rows rows={suppliers} columns={[["supplier_name","Supplier"],["completed_orders","POs"],["on_time_rate","On time"],["average_actual_lead_days","Actual days"],["fill_rate","Fill rate"],["amount_owed","Owed"]]} moneyColumns={["amount_owed"]} percentColumns={["on_time_rate","fill_rate"]} /></section></div>
-            <section className="panel"><h2>Scan to receive</h2><div className="inline-form"><label>Purchase order<select value={scanReceiveOrder} onChange={(e)=>{setScanReceiveOrder(e.target.value);setScanReceiveItem("");}}><option value="">Choose an open PO</option>{purchaseOrders.filter((po)=>!["received","closed","cancelled"].includes(String(po.status))).map((po)=><option key={String(po.id)} value={String(po.id)}>PO-{String(po.po_number)}</option>)}</select></label><BarcodeScanner title="Scan PO item to receive" disabled={!scanReceiveOrder} onScan={selectReceivingBarcode}/><label>Quantity<input type="number" min="1" value={scanReceiveQuantity} onChange={(e)=>setScanReceiveQuantity(Number(e.target.value))}/></label><button className="primary" disabled={busy||!scanReceiveItem} onClick={()=>void runMutation(receiveScannedItem)}>Receive scanned item</button></div>{scanReceiveItem&&<p>{itemName(scanReceiveItem)} selected for receipt</p>}</section><section className="panel"><h2>Purchase orders and receiving</h2>{purchaseOrders.filter(matches).length?purchaseOrders.filter(matches).map((order)=><div className="record-row" key={String(order.id)}><div><strong>PO-{String(order.po_number)} · {money(order.amount)}</strong><span>{supplierChoices.find((supplier)=>supplier.id===order.supplier_id)?.name??"Supplier"} · {order.status==="sent"?(order.delivery_recorded?"Sending recorded":"Sending not recorded"):label(order.status)} · expected {String(order.expected_at)}</span><small>{((order.purchase_order_lines as Row[]|undefined)??[]).map((line)=>`${itemName(line.item_id)}: ${line.quantity_received}/${line.quantity_ordered} received`).join(" · ")}</small></div><div className="inline-actions"><button className="secondary" onClick={()=>setDocumentOrderId(String(order.id))}>View / send PO</button>{((order.purchase_order_lines as Row[]|undefined)??[]).filter((line)=>Number(line.quantity_received)<Number(line.quantity_ordered)).map((line)=><button className="secondary" key={String(line.id)} onClick={()=>void runMutation(()=>receivePurchaseOrder(String(order.id),String(line.item_id),Number(line.quantity_ordered)-Number(line.quantity_received)))}>Receive remaining</button>)}</div></div>):<div className="empty-state">No purchase orders yet.</div>}</section>
+            <section className="panel"><div className="panel-heading"><div><h2>Purchase orders</h2><p>Create and send supplier orders here. Delivered quantities are confirmed from the Receiving subtab under Inventory.</p></div><button className="secondary" onClick={()=>goTo("receiving")}>Open Receiving →</button></div>{purchaseOrders.filter(matches).length?purchaseOrders.filter(matches).map((order)=><div className="record-row" key={String(order.id)}><div><strong>PO-{String(order.po_number)} · {money(order.amount)}</strong><span>{supplierChoices.find((supplier)=>supplier.id===order.supplier_id)?.name??"Supplier"} · {order.status==="sent"?(order.delivery_recorded?"Sending recorded":"Sending not recorded"):label(order.status)} · expected {String(order.expected_at)}</span><small>{((order.purchase_order_lines as Row[]|undefined)??[]).map((line)=>`${itemName(line.item_id)}: ${line.quantity_received}/${line.quantity_ordered} received`).join(" · ")}</small></div><button className="secondary" onClick={()=>setDocumentOrderId(String(order.id))}>View / send PO</button></div>):<div className="empty-state">No purchase orders yet.</div>}</section>
           </>}
           {module === "shipments" && <>
             <section className="panel"><div className="panel-heading"><div><h2>Shipment tracking</h2><p>In-app demo tracking with live status and event history.</p></div><span className="live-pill"><i/> Realtime updates</span></div><div className="inline-form"><label>Order to ship<select value={shipmentOrder} onChange={(e)=>setShipmentOrder(e.target.value)}><option value="">Select an open order</option>{unshippedOrders.map((order)=><option key={String(order.id)} value={String(order.id)}>Order {String(order.order_number)} · {money(order.total)}</option>)}</select></label><button className="primary" disabled={!shipmentOrder} onClick={()=>void runMutation(createShipment)}>Create demo tracking</button></div></section>
@@ -509,4 +523,88 @@ export default function OperationsWorkspace() {
 function Rows({rows,columns,moneyColumns=[],percentColumns=[]}:{rows:Row[];columns:[string,string][];moneyColumns?:string[];percentColumns?:string[]}) {
   if(!rows.length) return <div className="empty-state">No records yet. Add a transaction to populate this view.</div>;
   return <div className="table-scroll"><table><thead><tr>{columns.map(([key,title])=><th key={key}>{title}</th>)}</tr></thead><tbody>{rows.map((row,index)=><tr key={String(row.id??row.order_id??index)}>{columns.map(([key])=><td key={key}>{moneyColumns.includes(key)?money(row[key]):percentColumns.includes(key)?`${(Number(row[key]??0)*100).toFixed(1)}%`:label(row[key])}</td>)}</tr>)}</tbody></table></div>;
+}
+
+function InventoryByItem({rows,movements,locations,employees,busy,onManualAdjust}:{rows:Row[];movements:Row[];locations:Location[];employees:EmployeeProfile[];busy:boolean;onManualAdjust:(itemId:string,locationId:string,delta:number)=>Promise<unknown>}) {
+  const grouped = new Map<string,{itemName:string;sku:string;locations:Row[]}>();
+  for (const row of rows) {
+    const itemId = String(row.item_id ?? `${row.sku ?? ""}-${row.item_name ?? ""}`);
+    const group = grouped.get(itemId) ?? { itemName: String(row.item_name ?? "Unnamed item"), sku: String(row.sku ?? ""), locations: [] };
+    group.locations.push(row);
+    grouped.set(itemId, group);
+  }
+  const items = [...grouped.entries()].sort(([,a],[,b]) => a.itemName.localeCompare(b.itemName) || a.sku.localeCompare(b.sku));
+  if(!items.length) return <div className="empty-state">No inventory items match this view.</div>;
+  return <div className="inventory-by-item">{items.map(([itemId,item]) => {
+    const report = inventoryActivityReport(movements.filter((movement) => String(movement.item_id) === itemId), locations, employees);
+    return <details className="inventory-item-card" key={itemId} aria-label={`${item.itemName} inventory`}>
+      <summary className="inventory-item-heading"><div><h3>{item.itemName}</h3><span>{item.sku}</span></div><small>{item.locations.length} {item.locations.length === 1 ? "location" : "locations"} · {report.length} {report.length === 1 ? "change" : "changes"}</small></summary>
+      <div className="table-scroll"><table aria-label={`${item.itemName} inventory by location`}><thead><tr><th>Location</th><th>On hand</th><th>Reserved</th><th>Available</th><th>Value</th></tr></thead><tbody>{[...item.locations].sort((a,b) => String(a.location_name ?? "").localeCompare(String(b.location_name ?? ""))).map((location,index) => <tr key={String(location.location_id ?? index)}><td>{label(location.location_name)}</td><td>{label(location.on_hand)}</td><td>{label(location.reserved)}</td><td>{label(location.available)}</td><td>{money(location.inventory_value)}</td></tr>)}</tbody></table></div>
+      <ManualInventoryAdjustment itemId={itemId} itemName={item.itemName} stock={item.locations} busy={busy} onAdjust={onManualAdjust}/>
+      <section className="inventory-adjustment-report" aria-label={`${item.itemName} inventory activity report`}><div className="inventory-report-heading"><div><h4>Inventory Activity Report</h4><p>Sales, returns, supplier receipts, production, transfers, and manual adjustments.</p></div><small>{report.length} {report.length === 1 ? "record" : "records"}</small></div>
+        {report.length ? <div className="table-scroll"><table><thead><tr><th>Date</th><th>Activity</th><th>Location / route</th><th>Change</th><th>Employee</th><th>Reason</th></tr></thead><tbody>{report.map((entry) => <tr key={entry.id}><td>{formatMovementDate(entry.createdAt)}</td><td>{entry.activity}</td><td>{entry.location}</td><td><span className={`inventory-change ${entry.tone}`}>{entry.change}</span></td><td>{entry.employee}</td><td>{entry.reason}</td></tr>)}</tbody></table></div> : <p className="inventory-report-empty">No inventory activity has been recorded for this item.</p>}
+      </section>
+    </details>;
+  })}</div>;
+}
+
+function ManualInventoryAdjustment({itemId,itemName,stock,busy,onAdjust}:{itemId:string;itemName:string;stock:Row[];busy:boolean;onAdjust:(itemId:string,locationId:string,delta:number)=>Promise<unknown>}) {
+  const [open,setOpen]=useState(false),[locationId,setLocationId]=useState(String(stock[0]?.location_id??"")),[delta,setDelta]=useState(""),[confirmed,setConfirmed]=useState(false);
+  const quantity=Math.trunc(Number(delta)||0),location=stock.find(row=>String(row.location_id)===locationId);
+  async function submit(){if(!quantity||!confirmed||!locationId)return;await onAdjust(itemId,locationId,quantity);setDelta("");setConfirmed(false);setOpen(false);}
+  return <section className="manual-adjustment"><button className="secondary" onClick={()=>setOpen(current=>!current)}>{open?'Close manual adjustment':`Manually adjust ${itemName}`}</button>{open&&<div className="manual-adjustment-form"><div><h4>Manual inventory adjustment</h4><p>Use this only for a verified correction that is not a cycle count, damage event, transfer, or supplier receipt.</p></div><label>Location<select value={locationId} onChange={event=>{setLocationId(event.target.value);setConfirmed(false);}}>{stock.map(row=><option key={String(row.location_id)} value={String(row.location_id)}>{String(row.location_name)} · {String(row.on_hand)} on hand</option>)}</select></label><label>Quantity change<input aria-label={`Manual quantity change for ${itemName}`} type="number" step="1" value={delta} onChange={event=>{setDelta(event.target.value);setConfirmed(false);}} placeholder="For example, -2 or 5"/></label><label className="manual-confirm"><input type="checkbox" checked={confirmed} disabled={!quantity} onChange={event=>setConfirmed(event.target.checked)}/><span>I confirm this will change {itemName} at {String(location?.location_name??'the selected location')} by {quantity>0?`+${quantity}`:quantity||'the entered quantity'}.</span></label><button className="primary" disabled={busy||!quantity||!confirmed} onClick={()=>void submit()}>{busy?'Posting adjustment…':'Post confirmed manual adjustment'}</button></div>}</section>;
+}
+
+type InventoryActivityReportEntry = { id:string; createdAt:string; activity:string; location:string; change:string; employee:string; reason:string; tone:"positive"|"negative"|"transfer" };
+
+const inventoryActivityLabels:Record<string,string> = {
+  CYCLE_COUNT:"Cycle count",DAMAGE:"Damage adjustment",SHRINK:"Shrink adjustment",CORRECTION:"Correction adjustment",MANUAL_ADJUSTMENT:"Manual adjustment",
+  POS_SALE:"Sale",CUSTOMER_ORDER_FULFILLMENT:"Sale fulfillment",CUSTOMER_RETURN:"Customer return",
+  PURCHASE_RECEIPT:"Supplier receipt",PRODUCTION_ISSUE:"Production issue",PRODUCTION_COMPLETE:"Production completion",
+  VARIANT_RECLASSIFICATION:"Catalog reclassification",
+};
+
+function inventoryActivityReport(movements:Row[],locations:Location[],employees:EmployeeProfile[]) {
+  const locationNames = new Map(locations.map((location) => [location.id,location.name]));
+  const employeeNames = new Map(employees.map((employee) => [employee.id,employee.display_name]));
+  const report:InventoryActivityReportEntry[] = [];
+  const transfers = new Map<string,Row[]>();
+  for (const movement of movements) {
+    if (movement.reference_type === "transfer") {
+      const key = [movement.created_at,movement.actor_id,Math.abs(Number(movement.quantity_delta))].join(":");
+      transfers.set(key,[...(transfers.get(key) ?? []),movement]);
+      continue;
+    }
+    const quantity = Number(movement.quantity_delta);
+    const reason = label(movement.reason_code);
+    report.push({
+      id:String(movement.id),createdAt:String(movement.created_at ?? ""),
+      activity:inventoryActivityLabels[String(movement.reason_code)] ?? reason.toLowerCase().replace(/(^|\s)\S/g,(letter) => letter.toUpperCase()),
+      location:locationNames.get(String(movement.location_id)) ?? "Unknown location",
+      change:quantity > 0 ? `+${quantity}` : String(quantity),reason,
+      employee:employeeNames.get(String(movement.actor_id)) || "System / imported record",
+      tone:quantity > 0 ? "positive" : "negative",
+    });
+  }
+  for (const [key,entries] of transfers) {
+    const outbound = entries.filter((entry) => Number(entry.quantity_delta) < 0);
+    const inbound = entries.filter((entry) => Number(entry.quantity_delta) > 0);
+    const pairs = Math.max(outbound.length,inbound.length);
+    for (let index=0;index<pairs;index+=1) {
+      const from = outbound[index], to = inbound[index], movement = from ?? to;
+      if (!movement) continue;
+      const fromName = from ? locationNames.get(String(from.location_id)) ?? "Unknown location" : "Unknown source";
+      const toName = to ? locationNames.get(String(to.location_id)) ?? "Unknown location" : "Unknown destination";
+      report.push({
+        id:`${key}-${index}`,createdAt:String(movement.created_at ?? ""),activity:"Location transfer",
+        location:`${fromName} → ${toName}`,change:String(Math.abs(Number(movement.quantity_delta))),employee:employeeNames.get(String(movement.actor_id)) || "System / imported record",reason:"LOCATION TRANSFER",tone:"transfer",
+      });
+    }
+  }
+  return report.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function formatMovementDate(value:string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }

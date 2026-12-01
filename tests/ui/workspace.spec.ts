@@ -43,6 +43,12 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
       if (body.action !== "list") { unexpected.push(`Mock rejected employee mutation ${body.action}`); return route.fulfill({ status: 400, headers, body: JSON.stringify({ error: "UI fixture does not create accounts" }) }); }
       return route.fulfill({ status: 200, headers, body: JSON.stringify({ employees: [{ id: manager.id, display_name: "Fixture Manager", email: manager.email, role: "manager", last_sign_in_at: "2026-11-17T08:00:00Z" }] }) });
     }
+    if (workflow && url.pathname === "/functions/v1/send-order-receipt" && request.method() === "POST") {
+      const body=request.postDataJSON();workflow.mutations.push("send-order-receipt");
+      const order=tables.sales_orders.find(row=>row.id===body.order_id);
+      const customer=tables.customers.find(row=>row.id===order?.customer_id);
+      return route.fulfill({status:200,headers,body:JSON.stringify({sent:true,recipient:customer?.email,message:`Receipt sent to ${customer?.email}.`})});
+    }
     if (pos && url.pathname === "/rest/v1/rpc/checkout_pos" && request.method() === "POST") {
       pos.calls += 1;
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -56,6 +62,34 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
         const entry={id:body.p_request_id,purchase_order_id:body.p_order_id,method:body.p_method,recipient:body.p_recipient,reference:body.p_reference,recorded_at:new Date().toISOString()};
         if(!records.some(row=>row.id===entry.id))records.push(entry);
         return route.fulfill({status:200,headers,body:JSON.stringify(entry)});
+      }
+      if(name==='confirm_purchase_order_receipt'){
+        const purchase=tables.purchase_orders.find(row=>row.id===body.p_order_id);
+        if(!purchase)throw new Error('Mock purchase order missing');
+        const movements=tables.inventory_movements??(tables.inventory_movements=[]),now=new Date().toISOString();
+        for(const received of body.p_lines as Row[]){
+          if(received.confirmed!==true)throw new Error('Mock requires quantity confirmation');
+          const line=(purchase.purchase_order_lines as Row[]).find(row=>row.item_id===received.item_id)!;
+          line.quantity_received=Number(line.quantity_received)+Number(received.quantity);
+          for(const stock of [tables.inventory,tables.inventory_by_location]){
+            const row=stock.find(entry=>entry.item_id===received.item_id&&entry.location_id===purchase.location_id);
+            if(row){row.on_hand=Number(row.on_hand)+Number(received.quantity);row.available=Number(row.on_hand)-Number(row.reserved??0);}
+          }
+          movements.push({id:`receipt-${movements.length}`,item_id:received.item_id,location_id:purchase.location_id,quantity_delta:received.quantity,reason_code:'PURCHASE_RECEIPT',reference_type:'purchase_order',reference_id:purchase.id,actor_id:manager.id,created_at:now});
+        }
+        purchase.status=(purchase.purchase_order_lines as Row[]).every(line=>Number(line.quantity_received)>=Number(line.quantity_ordered))?'received':'partially_received';
+        return route.fulfill({status:200,headers,body:JSON.stringify({order_id:purchase.id,status:purchase.status,line_count:body.p_lines.length,received_by:manager.id})});
+      }
+      if(name==='confirm_manual_inventory_adjustment'){
+        if(body.p_confirmed!==true)throw new Error('Mock requires manual confirmation');
+        for(const stock of [tables.inventory,tables.inventory_by_location]){
+          const row=stock.find(entry=>entry.item_id===body.p_item_id&&entry.location_id===body.p_location_id);
+          if(row){row.on_hand=Number(row.on_hand)+Number(body.p_delta);row.available=Number(row.on_hand)-Number(row.reserved??0);}
+        }
+        const movements=tables.inventory_movements??(tables.inventory_movements=[]);
+        movements.push({id:`manual-${movements.length}`,item_id:body.p_item_id,location_id:body.p_location_id,quantity_delta:body.p_delta,reason_code:'MANUAL_ADJUSTMENT',reference_type:'adjustment',actor_id:manager.id,created_at:new Date().toISOString()});
+        const stock=tables.inventory.find(row=>row.item_id===body.p_item_id&&row.location_id===body.p_location_id)!;
+        return route.fulfill({status:200,headers,body:JSON.stringify(stock.on_hand)});
       }
       const order=tables.sales_orders.find(row=>row.id===body.p_order_id||tables.shipments.some(shipment=>shipment.id===body.p_shipment_id&&shipment.order_id===row.id));
       if(!order)throw new Error('Mock workflow order missing');
@@ -107,8 +141,8 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
   return unexpected;
 }
 
-async function employee(page: Page, pos?: { calls: number }) {
-  const unexpected = await setup(page, true, pos);
+async function employee(page: Page, pos?: { calls: number }, workflow?:WorkflowState) {
+  const unexpected = await setup(page, true, pos, workflow);
   await page.goto("/GSCM401ERP/employee/");
   await expect(page.getByRole("heading", { name: "Good day, team" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "What needs attention?" })).toBeVisible();
@@ -167,7 +201,20 @@ test('simple operations overview follows an order and live planning drafts work 
 test("employee task queues, generated labels, inventory scanner, reports and manager form", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const unexpected = await employee(page);
+  const tables = structuredClone(data);
+  const streetBike = tables.items.find((item) => item.sku === "BIKE-STREET")!;
+  const loganStore = tables.locations.find((location) => location.name === "Logan Storefront")!;
+  const loganWarehouse = tables.locations.find((location) => location.name === "Logan Warehouse")!;
+  tables.inventory_movements = [
+    { id:"customer-return",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:1,reason_code:"CUSTOMER_RETURN",reference_type:"return",actor_id:manager.id,created_at:"2026-11-30T21:00:00.000Z" },
+    { id:"supplier-receipt",item_id:streetBike.id,location_id:loganWarehouse.id,quantity_delta:12,reason_code:"PURCHASE_RECEIPT",reference_type:"purchase_order",actor_id:manager.id,created_at:"2026-11-30T20:00:00.000Z" },
+    { id:"pos-sale",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:-1,reason_code:"POS_SALE",reference_type:"sales_order",actor_id:manager.id,created_at:"2026-11-30T19:00:00.000Z" },
+    { id:"adjust-damage",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:-2,reason_code:"DAMAGE",reference_type:"adjustment",actor_id:manager.id,created_at:"2026-11-30T18:00:00.000Z" },
+    { id:"transfer-out",item_id:streetBike.id,location_id:loganWarehouse.id,quantity_delta:-5,reason_code:"LOCATION_TRANSFER",reference_type:"transfer",actor_id:manager.id,created_at:"2026-11-30T17:00:00.000Z" },
+    { id:"transfer-in",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:5,reason_code:"LOCATION_TRANSFER",reference_type:"transfer",actor_id:manager.id,created_at:"2026-11-30T17:00:00.000Z" },
+  ];
+  const workflow:WorkflowState = { tables,mutations:[] };
+  const unexpected = await employee(page,undefined,workflow);
   await expect(page.getByText("demo data - figures are computed", { exact: false })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Overview: [1-9]\d* tasks/ })).toBeVisible();
   await page.getByRole("button", { name: /Overview: \d+ tasks/ }).click();
@@ -186,6 +233,40 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await page.screenshot({ path: test.info().outputPath('mock-barcode-labels-desktop.png'), fullPage: true });
   await labels.getByRole("button", { name: /^Close / }).click();
   await page.getByRole("button", { name: "Inventory", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Inventory by item", exact: true })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("mock-inventory-collapsed.png") });
+  const streetInventory = page.locator("details.inventory-item-card", { hasText: "Street Bike" });
+  await expect(streetInventory.getByRole("heading", { name: "Street Bike", exact: true })).toHaveCount(1);
+  await expect(streetInventory).toContainText("BIKE-STREET");
+  const streetLocations = streetInventory.getByRole("table", { name: "Street Bike inventory by location", exact: true });
+  await expect(streetLocations).not.toBeVisible();
+  await streetInventory.locator("summary").click();
+  await expect(streetInventory).toHaveAttribute("open", "");
+  await expect(streetLocations).toBeVisible();
+  await expect(streetLocations.getByRole("row")).toHaveCount(7);
+  await expect(streetLocations.getByRole("row").filter({ hasText: "Logan Storefront" }).getByRole("cell")).toHaveText(["Logan Storefront", "26", "1", "25", "$13,260.00"]);
+  const activityReport = streetInventory.getByRole("region", { name: "Street Bike inventory activity report", exact: true });
+  await expect(activityReport.getByRole("heading", { name: "Inventory Activity Report", exact: true })).toBeVisible();
+  await expect(activityReport.getByRole("row").filter({ hasText: "Customer return" })).toContainText("+1");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Supplier receipt" })).toContainText("+12");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Supplier receipt" })).toContainText("Logan Warehouse");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Supplier receipt" })).toContainText("Fixture Manager");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Sale" })).toContainText("-1");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Damage adjustment" })).toContainText("-2");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Damage adjustment" })).toContainText("Fixture Manager");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Location transfer" })).toContainText("Logan Warehouse → Logan Storefront");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Location transfer" })).toContainText("5");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Location transfer" })).toContainText("Fixture Manager");
+  await streetInventory.getByRole("button", { name: "Manually adjust Street Bike", exact: true }).click();
+  await streetInventory.getByLabel("Manual quantity change for Street Bike").fill("2");
+  const manualPost=streetInventory.getByRole("button", { name: "Post confirmed manual adjustment", exact: true });
+  await expect(manualPost).toBeDisabled();
+  await streetInventory.getByRole("checkbox", { name: /I confirm this will change Street Bike/ }).check();
+  await expect(manualPost).toBeEnabled();
+  await manualPost.click();
+  await expect(activityReport.getByRole("row").filter({ hasText: "Manual adjustment" })).toContainText("+2");
+  await expect(activityReport.getByRole("row").filter({ hasText: "Manual adjustment" })).toContainText("Fixture Manager");
+  await streetInventory.screenshot({ path: test.info().outputPath("mock-inventory-expanded.png") });
   await page.getByRole("button", { name: "Scan barcode", exact: true }).click();
   const scanner = page.getByRole("dialog", { name: "Scan inventory item" });
   await expect(scanner.getByRole("button", { name: "Start camera", exact: true })).toBeVisible();
@@ -214,6 +295,34 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await expect(page.getByRole("button", { name: "Create employee account", exact: true })).toBeEnabled();
   await page.screenshot({ path: test.info().outputPath('mock-manager-users-desktop.png'), fullPage: true });
   expect(errors).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
+
+test('Receiving confirms each PO line before adding inventory and records the employee',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
+  const purchase=tables.purchase_orders[0],line=(purchase.purchase_order_lines as Row[])[0];
+  const item=tables.items.find(row=>row.id===line.item_id)!;
+  const before=Number(tables.inventory_by_location.find(row=>row.item_id===line.item_id&&row.location_id===purchase.location_id)!.on_hand);
+  const unexpected=await employee(page,undefined,workflow);
+  const receivingNav=page.getByRole('button',{name:/^Receiving(?::|$)/});
+  await expect(receivingNav).toBeVisible();await receivingNav.click();
+  await expect(page.getByRole('heading',{name:'Purchase order deliveries',exact:true})).toBeVisible();
+  const card=page.locator('details.receiving-order',{hasText:`PO-${purchase.po_number}`});
+  await expect(card).toContainText('Created by Fixture Manager');
+  const receivedNow=card.getByLabel(`Received now for ${item.name}`);
+  const post=card.getByRole('button',{name:'Post confirmed receipt',exact:true});
+  await expect(post).toBeDisabled();await receivedNow.fill('3');await expect(post).toBeDisabled();
+  await card.getByRole('checkbox',{name:'I confirm 3 units',exact:true}).check();await expect(post).toBeEnabled();
+  await post.click();
+  await expect(page.getByRole('status')).toContainText('1 confirmed item added to inventory.');
+  expect(Number(tables.inventory_by_location.find(row=>row.item_id===line.item_id&&row.location_id===purchase.location_id)!.on_hand)).toBe(before+3);
+  expect(Number(line.quantity_received)).toBe(3);expect(workflow.mutations).toEqual(['confirm_purchase_order_receipt']);
+  await page.getByRole('button',{name:'Inventory',exact:true}).click();
+  await page.getByLabel('Search current workspace').fill(String(item.sku));
+  const inventoryCard=page.locator('details.inventory-item-card',{hasText:String(item.name)});await inventoryCard.locator('summary').click();
+  const report=inventoryCard.getByRole('region',{name:`${item.name} inventory activity report`,exact:true});
+  const receiptRow=report.getByRole('row').filter({hasText:'Supplier receipt'});
+  await expect(receiptRow).toContainText('+3');await expect(receiptRow).toContainText('Fixture Manager');
   expect(unexpected).toEqual([]);
 });
 
@@ -367,4 +476,41 @@ test('employee handoffs remain visible and a customer journey refreshes through 
     expect(workflow.mutations).toEqual(['fulfill_sales_order','update_demo_shipment','update_demo_shipment','advance_order_fulfillment','advance_order_fulfillment']);
     expect(employeeUnexpected).toEqual([]);expect(customerUnexpected).toEqual([]);
   }finally{await customerContext.close();}
+});
+
+test('sales orders start with payment, expose SKU receipts, email paid receipts, and search order number SKU or location',async({page})=>{
+  const tables=structuredClone(data);
+  const paid=tables.sales_orders.find(row=>row.id===fixture.customerOrderId)!;
+  const pending={...structuredClone(paid),id:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',order_number:9999,status:'placed',payment_status:'unpaid',created_at:'2026-11-30T20:00:00.000Z',shipments:[]};
+  tables.sales_orders.push(pending);
+  const workflow:WorkflowState={tables,mutations:[]};
+  const unexpected=await setup(page,true,undefined,workflow);
+  await page.goto('/GSCM401ERP/employee/');
+  await page.getByRole('button',{name:'Sales orders',exact:true}).click();
+  const search=page.getByLabel('Search current workspace');
+  await expect(search).toHaveAttribute('placeholder','Search by order number, SKU, or location');
+
+  await search.fill('9999');
+  const pendingCard=page.locator(`[data-order-id="${pending.id}"]`);
+  await expect(pendingCard).toBeVisible();
+  await expect(pendingCard.locator('.payment-pending')).toHaveText('Payment pending');
+  await expect(pendingCard.locator('.order-mini-journey li').nth(0)).toHaveText('Payment received');
+  await expect(pendingCard.locator('.order-mini-journey li').nth(1)).toHaveText('Order placed');
+
+  await search.fill('PART-WHEEL-STREET');
+  const paidCard=page.locator(`[data-order-id="${paid.id}"]`);
+  await expect(paidCard).toBeVisible();
+  await search.fill('Logan Storefront');
+  await expect(paidCard).toBeVisible();
+  await search.fill('');
+
+  await paidCard.getByText('View itemized receipt',{exact:true}).click();
+  const receipt=paidCard.locator('.employee-order-receipt');
+  await expect(receipt).toContainText('PART-WHEEL-STREET');
+  await expect(receipt).toContainText('BIKE-STREET');
+  await expect(receipt).toContainText('$970.42');
+  await receipt.getByRole('button',{name:'Send receipt to customer',exact:true}).click();
+  await expect(page.getByRole('status')).toContainText('Receipt sent to mock.manager@example.test.');
+  expect(workflow.mutations).toEqual(['send-order-receipt']);
+  expect(unexpected).toEqual([]);
 });

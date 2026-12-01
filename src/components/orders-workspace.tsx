@@ -6,7 +6,11 @@ import { CustomerOrderTracking } from "./customer-order-tracking";
 import { Modal } from "./modal";
 import { money } from "@/src/lib/storefront";
 
-export type EmployeeOrder = Omit<OrderTrackingData,"sales_order_lines"> & { id: string; order_number: number; total: number | string; location_id: string; sales_order_lines?: { item_id: string; quantity: number; items?: {name: string} | null; reserved_quantity?: number; fulfilled_quantity?: number }[] };
+export type EmployeeOrder = Omit<OrderTrackingData,"sales_order_lines"> & {
+  id: string; order_number: number; customer_id?: string | null; subtotal?: number | string; discount_amount?: number | string; tax_amount?: number | string;
+  total: number | string; location_id: string;
+  sales_order_lines?: { item_id: string; quantity: number; unit_price?: number | string; items?: {name: string; sku?: string} | null; reserved_quantity?: number; fulfilled_quantity?: number }[];
+};
 export type OrderAction = "fulfill" | "packed" | "in_transit" | "ready_for_pickup" | "collected";
 export type EmployeeLocation = { id: string; name: string; city: string; postal_code?: string };
 export function orderNextStep(order: EmployeeOrder): { action: OrderAction | null; label: string } {
@@ -25,10 +29,19 @@ export function orderNextStep(order: EmployeeOrder): { action: OrderAction | nul
   return {action:'fulfill',label:'Pick & fulfill order'};
 }
 
-type Props={orders:EmployeeOrder[];locations:EmployeeLocation[];busy:boolean;focusedOrderId?:string|null;onOpen:(id:string)=>void;onAdvance:(id:string,action:OrderAction)=>Promise<unknown>};
-export function OrdersWorkspace({orders,locations,busy,focusedOrderId,onOpen,onAdvance}:Props){
+type ReceiptItem={id:string;name:string;sku:string};
+type ReceiptCustomer={id:string;name:string;email:string};
+type Props={orders:EmployeeOrder[];locations:EmployeeLocation[];items:ReceiptItem[];customers:ReceiptCustomer[];search?:string;busy:boolean;focusedOrderId?:string|null;onOpen:(id:string)=>void;onAdvance:(id:string,action:OrderAction)=>Promise<unknown>;onSendReceipt:(id:string)=>Promise<unknown>};
+export function OrdersWorkspace({orders,locations,items,customers,search="",busy,focusedOrderId,onOpen,onAdvance,onSendReceipt}:Props){
   const [filter,setFilter]=useState('all'),[limit,setLimit]=useState(20);
-  const selected=orders.filter(order=>filter==='all'||(filter==='complete'?['closed','cancelled'].includes(order.status):deriveOrderTracking(order).phase===filter));
+  const term=search.trim().toLowerCase();
+  const searchable=(order:EmployeeOrder)=>{
+    if(!term)return true;
+    const location=locations.find(row=>row.id===order.location_id);
+    const lineText=(order.sales_order_lines??[]).map(line=>{const item=items.find(row=>row.id===line.item_id);return `${line.items?.sku??item?.sku??''} ${line.items?.name??item?.name??''}`;}).join(' ');
+    return `${order.order_number} ${location?.name??''} ${location?.city??''} ${lineText}`.toLowerCase().includes(term);
+  };
+  const selected=orders.filter(order=>searchable(order)&&(filter==='all'||(filter==='complete'?['closed','cancelled'].includes(order.status):deriveOrderTracking(order).phase===filter)));
   const focused=orders.find(order=>order.id===focusedOrderId);
   const pinned=!!focused&&!selected.some(order=>order.id===focused.id);
   if(pinned)selected.unshift(focused!);
@@ -39,12 +52,23 @@ export function OrdersWorkspace({orders,locations,busy,focusedOrderId,onOpen,onA
       const view=deriveOrderTracking(order),next=orderNextStep(order);
       const compact=['closed','cancelled'].includes(order.status)&&order.id!==focusedOrderId;
       return <article className={`order-work-card${compact?' is-archived':''}`} key={order.id} data-order-id={order.id}>
-        <div className="order-work-summary"><div><button className="order-number-link" onClick={()=>onOpen(order.id)}>Order {order.order_number}</button><p>{locations.find(location=>location.id===order.location_id)?.name??'Pickup location'} · {money(order.total)}</p></div><div className="inline-actions"><span className={`order-work-status tone-${view.tone}`}>{view.title}</span>{compact&&<button className="secondary" onClick={()=>onOpen(order.id)}>View history</button>}</div></div>
+        <div className="order-work-summary"><div><div className="order-number-row"><button className="order-number-link" onClick={()=>onOpen(order.id)}>Order {order.order_number}</button>{order.payment_status==='unpaid'&&order.status==='placed'&&<span className="payment-pending">Payment pending</span>}</div><p>{locations.find(location=>location.id===order.location_id)?.name??'Pickup location'} · {money(order.total)}</p></div><div className="inline-actions"><span className={`order-work-status tone-${view.tone}`}>{view.title}</span>{compact&&<button className="secondary" onClick={()=>onOpen(order.id)}>View history</button>}</div></div>
         {!compact&&<><ol className="order-mini-journey" aria-label={`Order ${order.order_number} stages`}>{view.milestones.map(step=><li key={step.key} className={`is-${step.state}`} aria-current={step.state==='current'?'step':undefined}>{step.label}</li>)}</ol><div className="order-work-next"><p><span>Next step</span>{next.label}</p><div className="inline-actions"><button className="secondary" onClick={()=>onOpen(order.id)}>Open journey & actions</button>{next.action&&<button className="primary" disabled={busy} onClick={()=>void onAdvance(order.id,next.action!)}>{next.label}</button>}</div></div></>}
+        <OrderReceipt order={order} items={items} customer={customers.find(row=>row.id===order.customer_id)} busy={busy} onSend={()=>onSendReceipt(order.id)}/>
       </article>;
     })}</div>
-    {!selected.length&&<p className="empty-state">No orders match this stage. Choose All orders & history to find previous handoffs.</p>}{selected.length>limit&&<button className="secondary" onClick={()=>setLimit(limit+20)}>Show more order history</button>}
+    {!selected.length&&<p className="empty-state">{term?'No orders match that order number, SKU, or location.':'No orders match this stage. Choose All orders & history to find previous handoffs.'}</p>}{selected.length>limit&&<button className="secondary" onClick={()=>setLimit(limit+20)}>Show more order history</button>}
   </section>;
+}
+
+function OrderReceipt({order,items,customer,busy,onSend}:{order:EmployeeOrder;items:ReceiptItem[];customer?:ReceiptCustomer;busy:boolean;onSend:()=>Promise<unknown>}){
+  const paid=order.payment_status==='paid';
+  return <details className="employee-order-receipt"><summary>View itemized receipt</summary><div className="receipt-content">
+    <div className="receipt-heading"><div><strong>Receipt · Order {order.order_number}</strong><small>{customer?`${customer.name} · ${customer.email}`:'No customer email is attached'}</small></div><span className={paid?'receipt-paid':'receipt-unpaid'}>{paid?'Paid':'Payment pending'}</span></div>
+    <div className="table-scroll"><table><thead><tr><th>SKU</th><th>Item</th><th>Qty</th><th>Unit price</th><th>Line total</th></tr></thead><tbody>{(order.sales_order_lines??[]).map(line=>{const item=items.find(row=>row.id===line.item_id);const unit=Number(line.unit_price??0);return <tr key={line.item_id}><td><code>{line.items?.sku??item?.sku??'—'}</code></td><td>{line.items?.name??item?.name??'Item'}</td><td>{line.quantity}</td><td>{money(unit)}</td><td>{money(unit*line.quantity)}</td></tr>;})}</tbody></table></div>
+    <div className="receipt-totals"><span>Subtotal</span><b>{money(order.subtotal??0)}</b><span>Discount</span><b>−{money(order.discount_amount??0)}</b><span>Tax</span><b>{money(order.tax_amount??0)}</b><span>Total</span><b>{money(order.total)}</b></div>
+    <div className="receipt-send"><button className="secondary" disabled={busy||!paid||!customer?.email} onClick={()=>void onSend()}>Send receipt to customer</button><small>{!paid?'Available after payment is received.':!customer?.email?'Add a customer email before sending.':`Sends a copy to ${customer.email}.`}</small></div>
+  </div></details>;
 }
 
 export function OrderJourneyDrawer({order,locations,open,busy,feedback,onClose,onAdvance,onNavigate,children}: {order:EmployeeOrder|null;locations:EmployeeLocation[];open:boolean;busy:boolean;feedback?:string;onClose:()=>void;onAdvance:Props['onAdvance'];onNavigate:(module:'inventory'|'mrp'|'purchasing'|'production'|'shipments'|'returns')=>void;children?:ReactNode}){
