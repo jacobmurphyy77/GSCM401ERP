@@ -16,6 +16,9 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      pages: read
     runs-on: ubuntu-latest
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || 'https://skfmrqrsmnsmoniyuzdq.supabase.co' }}
@@ -38,6 +41,15 @@ jobs:
       - name: Install the UI test browser
         run: npx playwright install --with-deps chromium
       - run: npm run test:ui
+      - name: Read the configured Pages address
+        id: pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/configure-pages@v5
+      - name: Build for the configured Pages address
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: npm run build:pages
       - uses: actions/upload-pages-artifact@v3
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
