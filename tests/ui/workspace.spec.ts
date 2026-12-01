@@ -935,16 +935,35 @@ test('sales orders start with payment, expose SKU receipts, email paid receipts,
   expect(unexpected).toEqual([]);
 });
 
-test('employee supply-chain lab imports a stock snapshot and simulates without posting ERP work', async ({page}) => {
-  const workflow:WorkflowState={tables:structuredClone(data),mutations:[]}, before=structuredClone(data);
+test('simple supply forecast uses paid history, updates visuals and prepares purchases without posting work', async ({page},testInfo) => {
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
+  const bike=tables.items.find(item=>item.sku==='BIKE-STREET')!,store=tables.locations.find(row=>row.name==='Logan Storefront')!,wheel=tables.items.find(item=>item.sku==='PART-WHEEL-STREET')!;
+  tables.inventory=tables.inventory.map(row=>({...row,on_hand:0,reserved:0}));tables.production_orders=[];tables.purchase_orders=[];
+  tables.sales_orders=Array.from({length:8},(_,index)=>({id:`forecast-history-${index}`,order_number:9000+index,location_id:store.id,status:'closed',payment_status:'paid',requested_at:new Date(Date.UTC(2026,9,5+index*7,18)).toISOString(),sales_order_lines:[{item_id:bike.id,quantity:2,fulfilled_quantity:2,reserved_quantity:0}],total:1798}));
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
-  const unexpected=await employee(page,undefined,workflow);
-  await page.getByRole('navigation',{name:'ERP modules'}).getByRole('button',{name:'Supply-chain lab',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Supply chain. In motion.'})).toBeVisible();
-  await page.getByRole('button',{name:'Use ERP stock snapshot',exact:true}).click();
-  await expect(page.getByRole('status',{name:'Simulation update'})).toContainText('ERP snapshot copied');
-  await page.getByRole('button',{name:'+7 days',exact:true}).click();
-  await page.getByRole('tab',{name:'Finance',exact:true}).click();
-  await expect(page.getByText('Ledgers balanced',{exact:true})).toBeVisible();
-  expect(workflow.mutations).toEqual([]);expect(workflow.tables).toEqual(before);expect(unexpected).toEqual([]);expect(errors).toEqual([]);
+  const unexpected=await setup(page,true,undefined,workflow);
+  await page.route('**/rest/v1/rpc/fulfillment_snapshot',route=>route.request().method()==='OPTIONS'?route.fallback():route.fulfill({status:200,headers:{'content-type':'application/json','access-control-allow-origin':'*'},body:JSON.stringify({as_of:'2026-12-01T18:00:00Z',items:tables.items,locations:tables.locations,inventory:tables.inventory,bom:tables.bom_lines,purchase_orders:[],production_orders:[],demand:[],links:[]})}));
+  await page.goto('/GSCM401ERP/employee/?workspace=supply-lab');
+  await expect(page.getByRole('heading',{name:'How many bikes will we need?'})).toBeVisible();
+  await page.getByLabel('Forecast bike',{exact:true}).selectOption(String(bike.id));await page.getByLabel('Forecast location',{exact:true}).selectOption(String(store.id));
+  await expect(page.getByLabel('Expected bike sales',{exact:true})).toHaveValue('8');
+  await expect(page.getByRole('img',{name:/Weekly bike demand: 16 paid units/})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Play simulation',exact:true})).toHaveCount(0);
+  const row=page.locator('.forecast-part-row',{hasText:String(wheel.name)});await expect(row).toContainText('16 needed');
+  await page.getByLabel('Expected bike sales',{exact:true}).fill('12');await expect(row).toContainText('24 needed');await expect(page.locator('.forecast-summary article').nth(1)).toContainText('12');
+  await expect(page.getByRole('img',{name:/0 finished bikes, 0 in production, 12 new builds needed/})).toBeVisible();
+  await page.screenshot({path:testInfo.outputPath('simple-forecast-desktop.png'),fullPage:true});
+  await page.setViewportSize({width:720,height:1000});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  await page.locator('.forecast-demand').screenshot({path:testInfo.outputPath('simple-forecast-mobile-chart.png')});
+  await page.getByLabel('Expected bike sales',{exact:true}).fill('');await expect(page.getByRole('alert')).toContainText('whole forecast quantity');await expect(page.locator('.forecast-part-list')).toHaveCount(0);
+  await page.getByRole('button',{name:'Use history estimate (8)',exact:true}).click();await expect(row).toContainText('16 needed');
+  await row.getByRole('button',{name:'Review purchase',exact:false}).click();
+  await expect(page.getByRole('heading',{name:'Create purchase order',exact:true})).toBeVisible();await expect(page.getByLabel('PO part for line 1')).toHaveValue(String(wheel.id));await expect(page.getByLabel('PO quantity for line 1')).toHaveValue('16');
+  expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);expect(errors).toEqual([]);
+});
+
+ test('the old public lab link opens the employee forecast instead of a simulation',async({page})=>{
+  const unexpected=await setup(page,false);await page.goto('/GSCM401ERP/supply-chain/');
+  await expect(page).toHaveURL(/\/GSCM401ERP\/employee\/\?workspace=supply-lab$/);await expect(page.getByRole('heading',{name:'Welcome to the workspace.'})).toBeVisible();expect(unexpected).toEqual([]);
 });

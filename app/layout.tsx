@@ -5,7 +5,7 @@ import "./operations.css";
 import "./reports.css";
 import "./order-tracking.css";
 import "./connected-operations.css";
-import "./supply-lab.css";
+import "./supply-forecast.css";
 
 export const metadata: Metadata = {
   title: "Wasatch Cycle Works ERP",
