@@ -297,6 +297,13 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await expect(drill.getByRole("columnheader", { name: "Amount in report" })).toBeVisible();
   await drill.getByRole("button", { name: "Close details" }).click();
   await expect(drill).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Key ratios for decisions" })).toBeVisible();
+  await page.getByRole("button", { name: /^GMROI:/ }).click();
+  const ratioDrill = page.getByRole("dialog", { name: "GMROI: gross margin return on inventory" });
+  await expect(ratioDrill.getByRole("columnheader", { name: "GMROI (yearly)" })).toBeVisible();
+  await ratioDrill.getByRole("button", { name: "Close details" }).click();
+  await expect(page.getByRole("button", { name: "Print / Save PDF" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Prior period" })).toBeVisible();
   await page.getByRole("button", { name: "Inventory & replenishment", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Inventory value by location" })).toBeVisible();
   await page.locator(".report-filter-panel").getByRole("combobox", { name: "Location", exact: true }).selectOption({ label: "Logan Warehouse" });
