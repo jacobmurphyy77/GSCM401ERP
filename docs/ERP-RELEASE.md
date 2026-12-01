@@ -1,14 +1,16 @@
 # Deploy the audited ERP release
 
-The release is prepared in draft PR #6. The existing live site stays online while backend setup is pending. GitHub hosting deploys frontend files only; it cannot apply Supabase SQL or functions without a Supabase management connection. That connection is unavailable in this chat.
+The release is prepared in PR #16. The existing live site stays online while backend setup is pending. GitHub hosting deploys frontend files only; it cannot apply Supabase SQL or functions without a Supabase management connection. That connection is unavailable in this chat.
 
-There are two Supabase actions. No local server or npm command is needed for these dashboard steps.
+Complete these Supabase setup steps before publishing the frontend. No local server or npm command is needed for the dashboard steps.
 
 ## 1. Deploy `pos-checkout`
 
 Open Supabase project `skfmrqrsmnsmoniyuzdq` → Edge Functions. Create or update a function named exactly **`pos-checkout`** using the entire [generated single-file function](../supabase/dashboard-deploy/pos-checkout.ts). Its deployed URL must end in `/functions/v1/pos-checkout`.
 
 Turn off **Verify JWT with legacy secret** for this function. Its handler validates the employee bearer token through Supabase Auth and checks the staff role and order ownership itself. It reuses the existing `STRIPE_SECRET_KEY` and `APP_URL` secrets. Keep the current working customer checkout function `quick-responder` and existing Stripe webhook.
+
+Also deploy **`cancel-paid-order`** from [its generated single-file function](../supabase/dashboard-deploy/cancel-paid-order.ts). Leave **Verify JWT** enabled for this function; its handler also checks the signed-in employee role and verifies the Stripe sandbox payment.
 
 Also deploy or update **`exchange-balance-checkout`** from [the generated single-file function](../supabase/dashboard-deploy/exchange-balance-checkout.ts), with **Verify JWT with legacy secret** turned off. It independently validates the employee token and role, and reuses the existing `STRIPE_SECRET_KEY` and `APP_URL` secrets.
 

@@ -22,3 +22,6 @@ verify_jwt = false
 
 [functions.exchange-balance-checkout]
 verify_jwt = false
+
+[functions.cancel-paid-order]
+verify_jwt = true
