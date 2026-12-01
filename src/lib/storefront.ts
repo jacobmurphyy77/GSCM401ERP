@@ -52,12 +52,12 @@ export function parseSavedCart(value: string | null): Cart {
   } catch { return {}; }
 }
 
-export function calculateCart(items: CatalogItem[], cart: Cart, discountPercent: number, taxRate: number) {
+export function calculateCart<T extends { id: string; sale_price: number | string }>(items: T[], cart: Cart, discountPercent: number, taxRate: number) {
   const rows = items.filter((item) => Number(item.sale_price) > 0 && Number.isSafeInteger(cart[item.id]) && cart[item.id] > 0);
   const subtotalCents = rows.reduce((sum, item) => sum + Math.round(Number(item.sale_price) * 100) * cart[item.id], 0);
   const rate = Math.min(100, Math.max(0, Number(discountPercent) || 0));
-  const discountCents = Math.round(subtotalCents * rate / 100);
-  const taxCents = Math.round((subtotalCents - discountCents) * (Number(taxRate) || 0));
+  const discountCents = Math.round(subtotalCents * Math.round(rate * 100) / 10000);
+  const taxCents = Math.round((subtotalCents - discountCents) * Math.round((Number(taxRate) || 0) * 100000) / 100000);
   return {
     rows,
     units: rows.reduce((sum, item) => sum + cart[item.id], 0),

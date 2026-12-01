@@ -102,6 +102,13 @@ test("a paid return only clears the bag when it still matches the purchased item
 const unfinishedOrder = { id: user, status: "placed", payment_status: "unpaid", checkout_request_id: requestId, stripe_checkout_session_id: null,
   location_id: "original-store", discount_code: "WRIGHTISCOOL", sales_order_lines: [{ item_id: "original-bike", quantity: 2 }] };
 
+test('customer recovery cannot turn a cashier POS checkout into another online order',async()=>{
+  const pos={...unfinishedOrder,checkout_channel:'pos',stripe_checkout_session_id:'cs_test_posowned'};
+  let calls=0;
+  await assert.rejects(cancelOrderCheckout(pos,async()=>{calls++;return{};},async()=>{calls++;return{};}),/employee at the store/);
+  assert.equal(calls,0);
+});
+
 test("cancelling a failed checkout recovers its original order and discount before expiring Stripe", async () => {
   const calls = [];
   const result = await cancelOrderCheckout(unfinishedOrder,

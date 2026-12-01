@@ -6,6 +6,49 @@ const source = readFileSync(new URL("../src/lib/reporting.ts", import.meta.url),
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
 const { buildReports, reportsCsv, reportPeriodKey } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputText).toString("base64")}`);
 const filters = { from: "2026-10-01", to: "2026-10-31", locationId: "", itemId: "", supplierId: "", granularity: "week" };
+
+test('clearing a report date never produces invalid inventory calculations',()=>{
+  for(const range of [{...filters,from:''},{...filters,to:''}]){
+    const result=buildReports(data,range,'2026-11-01');
+    assert.ok(result.stock.every(row=>row.eoq===null||Number.isFinite(row.eoq)));
+  }
+});
+
+test('known inventory losses follow their stored location and product filters',()=>{
+  const current=structuredClone(data);
+  current.entries.push({id:'loss',entry_date:'2026-10-10',account:'Inventory Adjustment Expense',debit:7,credit:0,reference_type:'inventory_adjustment',reference_id:'movement',location_id:'back',item_id:'wheel'});
+  assert.equal(buildReports(current,{...filters,locationId:'back',itemId:'wheel'}).expenses,7);
+  assert.equal(buildReports(current,{...filters,locationId:'front'}).expenses,0);
+});
+
+test('unreceived purchase commitments do not invent an overdue invoice date',()=>{
+  const current=structuredClone(data);
+  current.purchaseOrders=[{...current.purchaseOrders[1],status:'sent',due_at:null}];
+  const score=buildReports(current,filters,'2027-01-01').supplierScores.find(row=>row.id==='s2');
+  assert.equal(score.owed,100);assert.equal(score.overdue,0);assert.equal(score.nextDue,null);
+});
+test('a future undelivered PO does not lower a supplier performance score',()=>{
+  const current=structuredClone(data),before=buildReports(current,filters,'2026-11-01').supplierScores.find(row=>row.id==='s2');
+  current.purchaseOrders.push({...current.purchaseOrders[1],id:'future',status:'sent',received_at:null,expected_at:'2026-12-30',purchase_order_lines:[{item_id:'wheel',quantity_ordered:1000,quantity_received:0,unit_cost:10}]});
+  const after=buildReports(current,filters,'2026-11-01').supplierScores.find(row=>row.id==='s2');
+  assert.equal(after.fillRate,before.fillRate);assert.equal(after.score,before.score);
+});
+
+test('warehouse restocking does not move a retail refund out of its sales storefront',()=>{
+  const current=structuredClone(data);
+  current.returns=[{id:'part-return',order_id:'o1',item_id:'part',location_id:'back',quantity:1,created_at:'2026-10-10'}];
+  current.entries=current.entries.filter(row=>!['r1','o2','unlinked'].includes(row.reference_id));
+  current.entries.push({id:'part-refund',entry_date:'2026-10-10',account:'Revenue',debit:90,credit:0,reference_type:'return_revenue',reference_id:'part-return'});
+  assert.equal(buildReports(current,{...filters,locationId:'front'}).revenue,180);
+  assert.equal(buildReports(current,{...filters,locationId:'back'}).revenue,0);
+});
+
+test('a bin keeps the same city demand and EOQ when company scope shows other cities',()=>{
+  const company=buildReports(data,filters,'2026-11-01');
+  const local=buildReports(data,{...filters,locationId:'back'},'2026-11-01');
+  assert.equal(company.stock.find(row=>row.location_id==='back').eoq,local.stock[0].eoq);
+  assert.equal(company.stock.find(row=>row.location_id==='back').leadDemand,local.stock[0].leadDemand);
+});
 const item = (id, supplier_id = "s1") => ({ id, sku: id, name: id, item_type: id === "bike" ? "bike" : "component", supplier_id, lead_time_days: 10, reorder_point: 5, ordering_cost: 25, annual_holding_cost: 10 });
 const data = {
   items: [item("bike"), item("part", "s2"), item("wheel", "s2")],

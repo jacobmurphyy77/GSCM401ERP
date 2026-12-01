@@ -95,6 +95,7 @@ test('POS stock holds become one fulfilled sale only after server-verified payme
     await assert.rejects(prepare(request,customer,'WRIGHTISCOOL',[{item_id:bike,quantity:2}]),/different sale/);
     await assert.rejects(prepare('62000000-0000-0000-0000-000000000002'),/unfinished checkout/);
     await as('authenticated',buyer);
+    await assert.rejects(db.query("select public.prepare_online_checkout($1,$2,$3::jsonb,null)",[request,store,JSON.stringify(lines)]),/employee POS/);
     await assert.rejects(db.query("select public.prepare_online_checkout($1,$2,$3::jsonb,'WRIGHTISCOOL')",['62000000-0000-0000-0000-000000000007',store,JSON.stringify(lines)]),/unfinished checkout/);
     await as('authenticated');
     await assert.rejects(db.query("select public.confirm_test_checkout($1,'cs_test_pos','pi_pos',13681,'usd')",[order.order_id]),/permission denied/);
@@ -106,7 +107,7 @@ test('POS stock holds become one fulfilled sale only after server-verified payme
     await db.query('update public.inventory set average_cost=65 where item_id=$1 and location_id=$2',[bike,store]);
     await db.query('update public.inventory set average_cost=12 where item_id=$1 and location_id=$2',[part,warehouse]);
     await db.query("select public.confirm_test_checkout($1,'cs_test_pos','pi_pos',13681,'usd')",[order.order_id]);
-    assert.deepEqual(await one('select status,payment_status,is_demo_payment from public.sales_orders where id=$1',[order.order_id]),{status:'fulfilled',payment_status:'paid',is_demo_payment:true});
+    assert.deepEqual(await one('select status,payment_status,is_demo_payment from public.sales_orders where id=$1',[order.order_id]),{status:'closed',payment_status:'paid',is_demo_payment:true});
     assert.equal((await stock()).on_hand,39);assert.equal((await stock()).reserved,0);
     assert.equal((await stock(part,warehouse)).on_hand,58);assert.equal((await stock(part,warehouse)).reserved,0);
     assert.equal(await ledger(order.order_id),3);

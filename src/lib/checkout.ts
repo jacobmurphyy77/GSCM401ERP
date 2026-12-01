@@ -3,12 +3,14 @@ export type CheckoutAttempt = { fingerprint: string; requestId: string };
 export type RecoverableOrder = {
   id: string; status: string; payment_status: string; checkout_request_id: string | null;
   stripe_checkout_session_id: string | null; location_id: string; discount_code: string | null;
+  checkout_channel?: string | null;
   sales_order_lines: { item_id: string; quantity: number }[];
 };
 
 export type CheckoutReply = { url?: string; session_id?: string; paid?: boolean; cancelled?: boolean; error?: string };
 
 export function orderCheckoutRequest(order: RecoverableOrder) {
+  if (order.checkout_channel === "pos") throw new Error("This payment is managed by an employee at the store. Ask the cashier to resume or cancel it.");
   if (!order.checkout_request_id) throw new Error("This order cannot be reopened automatically. Please contact the store.");
   return {
     request_id: order.checkout_request_id, location_id: order.location_id, discount_code: order.discount_code,
@@ -19,6 +21,7 @@ export function orderCheckoutRequest(order: RecoverableOrder) {
 // Recover the original Stripe session before cancelling, including after a timeout
 // before its ID was saved. The server uses the original request's idempotency key.
 export async function cancelOrderCheckout(order: RecoverableOrder, openCheckout: (body: ReturnType<typeof orderCheckoutRequest>) => Promise<CheckoutReply>, cancelCheckout: (body: { order_id: string; session_id: string }) => Promise<CheckoutReply>) {
+  if (order.checkout_channel === "pos") throw new Error("This payment is managed by an employee at the store. Ask the cashier to resume or cancel it.");
   if (order.payment_status !== "unpaid" || order.status !== "placed") throw new Error("Only an unpaid, unfinished order can be cancelled here.");
   let sessionId = order.stripe_checkout_session_id;
   if (!sessionId) {

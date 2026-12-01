@@ -92,6 +92,9 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text,0));
   select id into v_customer_id from public.customers where user_id=auth.uid() for update;
   if not found then raise exception 'Customer profile is unavailable'; end if;
+  if exists(select 1 from public.sales_orders where customer_id=v_customer_id and checkout_request_id=p_request_id and checkout_channel='pos') then
+    raise exception 'This payment is managed by employee POS. Ask the cashier to resume or cancel it';
+  end if;
   select * into v_order from public.sales_orders where created_by=auth.uid() and checkout_request_id=p_request_id;
   if found then
     if v_order.checkout_channel='pos' then raise exception 'Resume this payment from employee POS'; end if;
@@ -134,7 +137,7 @@ begin
     insert into public.inventory_movements(item_id,location_id,quantity_delta,reason_code,reference_type,reference_id,unit_cost,actor_id)
       values(v_line.item_id,v_line.inventory_location_id,-v_line.quantity,'POS_SALE','sales_order',p_order_id,v_stock.average_cost,v_order.created_by);
   end loop;
-  update public.sales_orders set status='fulfilled',payment_status='paid',fulfilled_at=now(),stripe_payment_intent_id=p_payment_intent_id,is_demo_payment=true where id=p_order_id;
+  update public.sales_orders set status='closed',payment_status='paid',fulfilled_at=now(),stripe_payment_intent_id=p_payment_intent_id,is_demo_payment=true where id=p_order_id;
   insert into public.financial_entries(entry_date,account,debit,credit,reference_type,reference_id)
     values(current_date,'Revenue',0,v_order.subtotal-v_order.discount_amount,'pos_revenue',p_order_id),
           (current_date,'Cost of Goods Sold',v_cost,0,'pos_cogs',p_order_id);

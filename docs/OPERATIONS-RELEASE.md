@@ -1,3 +1,5 @@
+> Current release: use [the audited ERP upgrade guide](ERP-RELEASE.md). The older upgrade below covers only the earlier operations release.
+
 # Operations upgrade
 
 The storefront and employee workspace are a static Next.js app on GitHub Pages. Supabase remains the only operational database and authentication service. No local computer or development server is needed to run the hosted system.

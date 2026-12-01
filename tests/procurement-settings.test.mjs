@@ -20,3 +20,6 @@ test("supplier balances sum stored payments in cents and never mingle separate p
   assert.deepEqual(result.get("a"), { amountPaid: 30.3, owed: 69.7 });
   assert.deepEqual(result.get("b"), { amountPaid: 50, owed: 0 });
 });
+test('historical closed purchase orders without payment rows stay settled across screens',()=>{
+  assert.deepEqual(supplierPaymentBalances([{id:'closed',amount:100,status:'closed'}],[]).get('closed'),{amountPaid:0,owed:0});
+});

@@ -1,6 +1,6 @@
 # Understanding POS and barcodes in Wasatch Cycle Works
 
-This guide describes the Stripe POS payment release for the course rubric. Apply the [POS Stripe setup](POS-STRIPE-SETUP.md) before publishing this frontend; the live site retains the earlier immediate-payment behavior until that release is deployed. Values in the worked example are practice arithmetic, not a claim about current stock or prices. During the live demo, let the professor choose the products and quantities and show the resulting changes in stored records.
+This guide describes the Stripe POS payment release for the course rubric. Apply the [ERP release setup](ERP-RELEASE.md) before publishing this frontend; the live site retains the earlier immediate-payment behavior until that release is deployed. Values in the worked example are practice arithmetic, not a claim about current stock or prices. During the live demo, let the professor choose the products and quantities and show the resulting changes in stored records.
 
 ## The explanation to understand first
 
@@ -48,10 +48,10 @@ Lookup preserves leading zeroes, removes scanner framing/Enter characters, and t
 6. **Pay with Stripe (test)** calls the staff-only `pos-checkout` function. It prepares an unpaid order using location, customer, item IDs, quantities and discount code. The database reads authoritative prices and tax rates, validates eligibility and holds all requested stock. On-hand quantities and revenue remain unchanged while payment is pending.
 7. Stripe opens a test-card checkout for the stored order total. The selected customer's email is prefilled; guests enter an email in Stripe. No card number or CVC is stored in Supabase.
 8. A server retrieves the Stripe session, or receives a verified webhook, and checks sandbox mode, paid status, session/order binding, currency and amount. A success URL alone cannot mark a sale paid.
-9. Verified payment fulfills the POS order in one database transaction: on-hand and reserved quantities decrease, movement records and revenue/COGS/tax entries post, and the order becomes paid and fulfilled. The interface then reads the saved receipt.
+9. Verified payment fulfills the POS order in one database transaction: on-hand and reserved quantities decrease, movement records and revenue/COGS/tax entries post, and the order becomes paid and completed at the counter. The interface then reads the saved receipt.
 10. **Unfinished POS payments** can be resumed, checked or cancelled. Cancelling expires the Stripe session and releases its unpaid stock hold. A failed return or lost response can be recovered without paying a second time. The browser keeps the current cart per employee when local storage is available.
 
-The employee and customer website both use Stripe sandbox payments, with separate order workflows. No real money is charged in test mode. Customer online orders remain available for later fulfillment; verified POS payments fulfill their held items immediately.
+The employee and customer website both use Stripe sandbox payments, with separate order workflows. No real money is charged in test mode. Customer online orders remain available for later fulfillment; verified POS payments fulfill their held items and complete the counter sale immediately; packing and shipment tasks are not added.
 
 Stripe payment occurs outside the database transaction. If payment succeeds but its return or database posting fails, recover/check that saved session before attempting another payment. The webhook and verification paths can retry the same posting.
 
@@ -73,7 +73,7 @@ Database row locks protect stock holds from competing sales. A request ID binds 
 
 | Record | What changes | Why it matters |
 | --- | --- | --- |
-| `sales_orders` | Prepared unpaid order becomes paid and fulfilled, retaining storefront, customer, totals, creator and timestamps | Receipt header and sale history |
+| `sales_orders` | Prepared unpaid order becomes paid and completed at the counter, retaining storefront, customer, totals, creator and timestamps | Receipt header and sale history |
 | `sales_order_lines` | Item, quantity, saved selling price, saved inventory cost, fulfillment quantity and inventory source | Later price changes do not rewrite old sales |
 | `inventory` | Source-location on-hand quantity decreases | Shared availability and valuation update |
 | `inventory_movements` | Negative `POS_SALE` movement with order reference, employee, time and unit cost | Audit trail explaining the stock change |
@@ -92,7 +92,7 @@ When a supplier receipt adds inventory, the weighted average is:
 
 `new WAC = (old quantity × old WAC + received quantity × purchase unit cost) / new total quantity`
 
-For example, 10 tires valued at $15 each plus 10 received at $25 each produces 20 tires at $20 WAC. Selling one then records $20 COGS; its retail price is a separate number. A sale reduces stock value but leaves the remaining unit WAC unchanged.
+For example, 10 tires valued at $15 each plus 10 received at $25 each produces 20 tires at $20 WAC. Selling one then records $20 COGS; its retail price is a separate number. A sale reduces stock value but leaves the remaining unit WAC unchanged. Online orders carry provisional cost when paid; fulfillment saves the actual issued cost and adjusts COGS. Materials issued to an active build are work in process. A fully scrapped build posts its saved cost as an expense; partial normal scrap is absorbed by its good output.
 
 For a sale:
 
@@ -160,7 +160,7 @@ The earlier generic error “No retail product matches that barcode” combined 
 
 Use the professor's selected products and quantities, rather than a memorized scenario. Before posting, identify the source location, on-hand units, reserved units and WAC. Scan the printed labels into more than one cart line, explain the discount eligibility and show the tax preview. Open Stripe test payment, complete it once, read the verified saved receipt, then show the negative stock movements and the revenue/COGS changes in reports. Explain any date/location filters used.
 
-For receiving, show that a scan changes the draft only, then that confirmed posting changes inventory and creates a supplier-receipt movement. For adjustments, explain why a count discrepancy is a delta and why the reason code matters. Avoid making an irreversible demo sale merely to check whether the camera works: scanning into a cart and removing the item is enough to test product identification.
+For receiving, show that a scan changes the draft only, then that confirmed posting changes inventory and creates a supplier-receipt movement. Receipt request IDs make a repeated confirmation recover the same batch instead of receiving it twice. For adjustments, explain why a count discrepancy is a delta and why the reason code matters. Avoid making an irreversible demo sale merely to check whether the camera works: scanning into a cart and removing the item is enough to test product identification.
 
 Useful answers to likely questions:
 
@@ -185,5 +185,6 @@ Useful answers to likely questions:
 - `supabase/migrations/202611170005_operations_workflows.sql`: tax posting and returns workflows.
 - `supabase/migrations/202611170009_inventory_receiving.sql`: confirmed receiving and manual adjustment operations.
 - `src/lib/reporting.ts`: report calculations.
+- `supabase/migrations/202612010011_erp_reconciliation.sql`: actual fulfillment cost, receipt/purchase retries, expense attribution and time-phased MRP.
 
 Automated checks cover generated barcode decoding, lookup errors, exact model selection, label scopes, camera video decoding with a local synthetic stream, POS duplicate-click handling and confirmed receipt drafts. UI fixtures block external writes. They do not prove physical Safari camera performance or replace a live before/after acceptance check on the actual deployment.
