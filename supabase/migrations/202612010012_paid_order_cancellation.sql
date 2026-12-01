@@ -15,7 +15,7 @@ create unique index if not exists sales_orders_stripe_refund_unique
 create or replace function public.begin_paid_order_cancellation(
   p_order_id uuid,p_reason text,p_employee_id uuid
 ) returns jsonb language plpgsql security definer set search_path='' as $$
-declare v_order public.sales_orders%rowtype; v_refunded boolean;
+declare v_order public.sales_orders%rowtype;
 begin
   if coalesce(auth.role(),'')<>'service_role' then raise exception 'Server access required'; end if;
   if p_employee_id is null or not exists(

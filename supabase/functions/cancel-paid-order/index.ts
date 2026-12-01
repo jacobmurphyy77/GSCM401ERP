@@ -54,6 +54,7 @@ Deno.serve(async (request) => {
   if (!uuid.test(orderId) || reason.length < 5 || reason.length > 300) return reply({ error: "Choose an order and enter a reason between 5 and 300 characters." }, 400);
 
   try {
+    const stripeSecret = requireSandboxKey(Deno.env.get("STRIPE_SECRET_KEY"));
     const { data: order, error: beginError } = await admin.rpc("begin_paid_order_cancellation", {
       p_order_id: orderId, p_reason: reason, p_employee_id: userData.user.id,
     });
@@ -65,7 +66,6 @@ Deno.serve(async (request) => {
       return reply({ error: "This order does not have a valid refundable Stripe payment. It remains on hold for review." }, 409);
     }
 
-    const stripeSecret = requireSandboxKey(Deno.env.get("STRIPE_SECRET_KEY"));
     const payment = await stripeRequest(stripeSecret, "payment_intents/" + paymentIntentId + "?expand[]=latest_charge");
     const charge = payment.latest_charge && typeof payment.latest_charge === "object" ? payment.latest_charge as Record<string, unknown> : null;
     if (payment.livemode !== false || payment.status !== "succeeded" || payment.currency !== "usd" || Number(payment.amount_received) !== cents || !charge || charge.livemode !== false) {
