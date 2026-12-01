@@ -106,6 +106,8 @@ function ProductDetails({ shop }: { shop: StorefrontModel }) {
 function BuildConnections({ shop }: { shop: StorefrontModel }) {
   const detail = shop.detail;
   if (!detail) return null;
+  if (shop.bomLoading) return <section className="bom-connections" role="status"><p>Loading bike component details…</p></section>;
+  if (shop.bomError) return <section className="bom-connections"><p role="status">Bike component details are temporarily unavailable.</p><button className="store-button" onClick={() => void shop.refreshCatalog()}>Retry component details</button></section>;
   if (detail.item_type === "component") {
     const bikes = shop.bom.filter((line) => line.component_item_id === detail.id).map((line) => shop.bikes.find((item) => item.id === line.parent_item_id)).filter((item) => Boolean(item));
     return <section className="bom-connections"><h3>Used in our bike builds</h3><p>These relationships come from the bike’s bill of materials.</p><div className="used-in-bikes">{bikes.map((bike) => bike && <button key={bike.id} onClick={() => shop.openProduct(bike)}>{bike.name}</button>)}</div></section>;

@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@/src/lib/supabase/client";
+import { retryCatalogRead } from "@/src/lib/catalog-read";
 import { availableStock, BomLine, calculateCart, Cart, CatalogItem, parseSavedCart, PickupLocation, productPresentation, retailStockLocation, Stock, componentFamily, partFamilyLabels, partCollections, retailParts } from "@/src/lib/storefront";
 
 import { cancelOrderCheckout, cartMatchesOrder, checkoutAttempt, checkoutFingerprint, CheckoutReply, orderCheckoutRequest } from "@/src/lib/checkout";
@@ -26,6 +27,8 @@ export function useStorefront() {
   const [locations, setLocations] = useState<PickupLocation[]>([]);
   const [allLocations, setAllLocations] = useState<PickupLocation[]>([]);
   const [bom, setBom] = useState<BomLine[]>([]);
+  const [bomLoading, setBomLoading] = useState(true);
+  const [bomError, setBomError] = useState(false);
   const [stock, setStock] = useState<Stock[]>([]);
   const [promotion, setPromotion] = useState<Promotion | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -63,6 +66,8 @@ export function useStorefront() {
   const checkoutInProgress = useRef(false);
   const pendingAttempt = useRef<string | null>(null);
   const accountRequest = useRef(0);
+  const catalogRequest = useRef(0);
+  const invalidateCatalog = useCallback(() => { catalogRequest.current++; }, []);
   const accountUserId = session?.user.id;
   const invalidateAccount=useCallback(()=>{accountRequest.current++;},[]);
 
@@ -78,27 +83,41 @@ export function useStorefront() {
   }
 
   const refreshCatalog = useCallback(async () => {
+    const request = ++catalogRequest.current;
     setCatalogLoading(true);
     const now = new Date().toISOString();
-    const [products, stores, inventory, promo, billOfMaterials] = await Promise.all([
-      supabase.from("items").select("*").eq("active", true).in("item_type", ["bike", "component"]).order("sale_price"),
-      supabase.from("locations").select("id,name,city,postal_code,tax_rate,location_type").eq("active", true).order("name"),
-      supabase.from("inventory").select("item_id,location_id,on_hand,reserved"),
-      supabase.from("discounts").select("code,percent_off,first_order_only").eq("code", "WRIGHTISCOOL").eq("active", true).lte("starts_at", now).or(`ends_at.is.null,ends_at.gte.${now}`).maybeSingle(),
-      supabase.from("bom_lines").select("parent_item_id,component_item_id,quantity_per"),
-    ]);
-    setCatalogError(Boolean(products.error || stores.error || inventory.error || billOfMaterials.error));
-    if (products.data) setItems(products.data as CatalogItem[]);
-    if (stores.data) {
-      const rows = stores.data as PickupLocation[];
-      const storefronts = rows.filter((row) => row.location_type === "storefront");
-      setAllLocations(rows); setLocations(storefronts);
-      setSelectedLocation((current) => storefronts.some((row) => row.id === current) ? current : storefronts[0]?.id ?? "");
-    }
-    if (inventory.data) setStock(inventory.data as Stock[]);
-    if (billOfMaterials.data) setBom(billOfMaterials.data as BomLine[]);
-    setPromotion(promo.data as Promotion | null);
-    setCatalogLoading(false);
+    const current = () => request === catalogRequest.current;
+    const core = (async () => {
+      try {
+        const [products, stores, inventory] = await Promise.all([
+          retryCatalogRead(signal => supabase.from("items").select("*").eq("active", true).in("item_type", ["bike", "component"]).order("sale_price").abortSignal(signal)),
+          retryCatalogRead(signal => supabase.from("locations").select("id,name,city,postal_code,tax_rate,location_type").eq("active", true).order("name").abortSignal(signal)),
+          retryCatalogRead(signal => supabase.from("inventory").select("item_id,location_id,on_hand,reserved").abortSignal(signal)),
+        ]);
+        if (!current()) return;
+        if (products.error || stores.error || inventory.error || !products.data || !stores.data || !inventory.data) { setCatalogError(true); return; }
+        // Publish products, pickup locations and stock from one successful read
+        // cycle. Failed reads cannot mix new prices with an older stock result.
+        const rows = stores.data as PickupLocation[];
+        const storefronts = rows.filter(row => row.location_type === "storefront");
+        setItems(products.data as CatalogItem[]); setStock(inventory.data as Stock[]);
+        setAllLocations(rows); setLocations(storefronts);
+        setSelectedLocation(value => storefronts.some(row => row.id === value) ? value : storefronts[0]?.id ?? "");
+        setCatalogError(false);
+      } catch { if (current()) setCatalogError(true); }
+      finally { if (current()) setCatalogLoading(false); }
+    })();
+    // Build details and offers are supplemental. A failed recipe request must
+    // not hide successfully loaded retail products and inventory.
+    const details = retryCatalogRead(signal => supabase.from("bom_lines").select("parent_item_id,component_item_id,quantity_per").abortSignal(signal)).then(result => {
+      if (!current()) return;
+      setBomError(Boolean(result.error || !result.data)); setBomLoading(false);
+      if (!result.error && result.data) setBom(result.data as BomLine[]);
+    });
+    const offer = retryCatalogRead(signal => supabase.from("discounts").select("code,percent_off,first_order_only").eq("code", "WRIGHTISCOOL").eq("active", true).lte("starts_at", now).or(`ends_at.is.null,ends_at.gte.${now}`).abortSignal(signal).maybeSingle()).then(result => {
+      if (current() && !result.error) setPromotion(result.data as Promotion | null);
+    });
+    await Promise.all([core, details, offer]);
   }, [supabase]);
 
   const loadAccount = useCallback(async (userId: string, silent = false) => {
@@ -122,11 +141,18 @@ export function useStorefront() {
 
   useEffect(() => {
     void refreshCatalog();
+    let refreshTimer: ReturnType<typeof setTimeout>;
+    const refreshVisible = () => { if (document.visibilityState === "visible") void refreshCatalog(); };
+    const scheduleRefresh = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshVisible, 200); };
     const channel = supabase.channel("storefront-inventory")
-      .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, () => { void refreshCatalog(); })
-      .on("postgres_changes", { event: "*", schema: "public", table: "items" }, () => { void refreshCatalog(); }).subscribe();
-    return () => { void supabase.removeChannel(channel); };
-  }, [refreshCatalog, supabase]);
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, scheduleRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "items" }, scheduleRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "bom_lines" }, scheduleRefresh).subscribe();
+    window.addEventListener("focus", scheduleRefresh);
+    document.addEventListener("visibilitychange", scheduleRefresh);
+    const fallback = window.setInterval(refreshVisible, 45000);
+    return () => { invalidateCatalog(); clearTimeout(refreshTimer); window.clearInterval(fallback); window.removeEventListener("focus", scheduleRefresh); document.removeEventListener("visibilitychange", scheduleRefresh); void supabase.removeChannel(channel); };
+  }, [refreshCatalog, supabase, invalidateCatalog]);
 
   useEffect(() => {
     try { setCart(parseSavedCart(localStorage.getItem("wcw-cart"))); } catch { /* Storage is optional. */ }
@@ -156,12 +182,12 @@ export function useStorefront() {
 
   useEffect(() => {
     if (!accountUserId) return;
-    const refreshVisible = () => { if (document.visibilityState === "visible") { void loadAccount(accountUserId, true); void refreshCatalog(); } };
+    const refreshVisible = () => { if (document.visibilityState === "visible") void loadAccount(accountUserId, true); };
     window.addEventListener("focus", refreshVisible);
     document.addEventListener("visibilitychange", refreshVisible);
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void loadAccount(accountUserId, true); }, accountOpen ? 5000 : 20000);
     return () => { window.removeEventListener("focus", refreshVisible); document.removeEventListener("visibilitychange", refreshVisible); window.clearInterval(timer); };
-  }, [accountUserId, accountOpen, loadAccount, refreshCatalog]);
+  }, [accountUserId, accountOpen, loadAccount]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -339,7 +365,7 @@ export function useStorefront() {
     return `Backorder · estimated ${dateText(estimate.toISOString())}`;
   }
 
-  return { items, bikes, parts, hasSpecificParts, partFamilies, visibleParts, selectedPartsBike, setSelectedPartsBike, selectedPartFamily, setSelectedPartFamily, orderUpdatesConnected, bom, allLocations, locations, stock, promotion, catalogLoading, catalogError, selectedLocation, setSelectedLocation, category, setCategory,
+  return { items, bikes, parts, hasSpecificParts, partFamilies, visibleParts, selectedPartsBike, setSelectedPartsBike, selectedPartFamily, setSelectedPartFamily, orderUpdatesConnected, bom, bomLoading, bomError, allLocations, locations, stock, promotion, catalogLoading, catalogError, selectedLocation, setSelectedLocation, category, setCategory,
     cart, cartOpen, setCartOpen, discountCode, setDiscountCode, appliedCode, discountPercent, cartMessage, detail, setDetail, session, authReady, role,
     accountOpen, setAccountOpen, accountLoading, accountError, accountMessage, checkoutRecovery, orders, authMode, setAuthMode, email, setEmail, password, setPassword, authMessage, authError,
     setAuthError, setAuthMessage, busy, notice, setNotice, store, totals, categories, visibleItems, refreshCatalog, loadAccount, openProduct, addToCart, changeQuantity,

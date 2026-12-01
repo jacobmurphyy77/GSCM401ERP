@@ -563,6 +563,72 @@ test('production output belongs to one work order and accounts for all started u
   const call=workflow.requests!.find(call=>call.name==='complete_production_order')!;expect(call.body.p_good).toBe(0);expect(call.body.p_scrapped).toBe(Number(first.quantity_started));expect(unexpected).toEqual([]);
 });
 
+test("component-details failure does not hide available retail parts", async ({ page }) => {
+  const unexpected=await setup(page,false);
+  await page.route('**/rest/v1/bom_lines?*',route=>route.request().method()==='OPTIONS'?route.fallback():route.fulfill({status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*'},body:JSON.stringify({code:'25P02',message:'current transaction is aborted, commands ignored until end of transaction block'})}));
+  await page.goto('/GSCM401ERP/');
+  const parts=page.locator('#parts');
+  await expect(parts.locator('.retail-product')).toHaveCount(8);
+  await parts.getByLabel('Part category').selectOption('SEAT');
+  await parts.getByRole('button',{name:'View Saddle',exact:true}).click();
+  await page.getByLabel('Choose bike fit').selectOption(String(data.items.find(item=>item.sku==='BIKE-KIDS')!.id));
+  await expect(page.getByRole('dialog')).toContainText('available in Logan');
+  await expect(page.getByRole('dialog')).toContainText('Bike component details are temporarily unavailable.');
+  await expect(page.getByRole('dialog').getByRole('button',{name:'Add to bag',exact:true})).toBeEnabled();
+  expect(unexpected).toEqual([]);
+});
+
+test("a temporary catalog database error recovers without reloading the shop", async ({page})=>{
+  const unexpected=await setup(page,false);let requests=0;
+  await page.route('**/rest/v1/items?*',async route=>{
+    if(route.request().method()==='OPTIONS')return route.fallback();
+    requests++;
+    if(requests===1)return route.fulfill({status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*'},body:JSON.stringify({code:'25P02',message:'current transaction is aborted'})});
+    return route.fallback();
+  });
+  await page.goto('/GSCM401ERP/');
+  await expect(page.locator('#parts .retail-product')).toHaveCount(8);
+  expect(requests).toBeGreaterThanOrEqual(2);
+  await expect(page.locator('#parts').getByText('Parts availability could not be loaded.')).toHaveCount(0);
+  expect(unexpected).toEqual([]);
+});
+
+test("signed-out shoppers recover inventory availability on returning to the page",async({page})=>{
+  const unexpected=await setup(page,false);let unavailable=true;
+  await page.route('**/rest/v1/inventory?*',route=>route.request().method()!=='OPTIONS'&&unavailable?route.fulfill({status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*'},body:JSON.stringify({code:'25P02',message:'current transaction is aborted'})}):route.fallback());
+  await page.goto('/GSCM401ERP/');
+  await expect(page.locator('#parts')).toContainText('Parts availability could not be loaded.');
+  unavailable=false;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('#parts .retail-product')).toHaveCount(8);
+  await page.locator('#parts').getByLabel('Part category').selectOption('SEAT');
+  await page.getByRole('button',{name:'View Saddle',exact:true}).click();
+  await page.getByLabel('Choose bike fit').selectOption(String(data.items.find(item=>item.sku==='BIKE-KIDS')!.id));
+  await expect(page.getByRole('dialog')).toContainText('available in Logan');
+  expect(unexpected).toEqual([]);
+});
+
+test("an inventory outage preserves the bag and blocks checkout until stock is confirmed",async({page})=>{
+  const unexpected=await setup(page,false);let unavailable=false;
+  await page.route('**/rest/v1/inventory?*',route=>route.request().method()!=='OPTIONS'&&unavailable?route.fulfill({status:500,headers:{'content-type':'application/json','access-control-allow-origin':'*'},body:JSON.stringify({code:'25P02',message:'current transaction is aborted'})}):route.fallback());
+  await page.goto('/GSCM401ERP/');
+  await page.locator('#parts').getByLabel('Part category').selectOption('SEAT');
+  await page.getByRole('button',{name:'View Saddle',exact:true}).click();
+  await page.getByLabel('Choose bike fit').selectOption(String(data.items.find(item=>item.sku==='BIKE-KIDS')!.id));
+  await page.getByRole('dialog').getByRole('button',{name:'Add to bag',exact:true}).click();
+  const bag=page.getByRole('dialog',{name:'Your bag',exact:true});
+  await expect(bag.getByRole('button',{name:'Sign in to checkout',exact:true})).toBeEnabled();
+  unavailable=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(bag.getByRole('button',{name:'Sign in to checkout',exact:true})).toBeDisabled();
+  await expect(bag).toContainText('Youth Comfort Saddle');
+  unavailable=false;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(bag.getByRole('button',{name:'Sign in to checkout',exact:true})).toBeEnabled();
+  await expect(bag.locator('.retail-cart-item')).toHaveCount(1);
+  expect(unexpected).toEqual([]);
+});
+
 test("customer chooses compatible parts and sees the stored paid order journey", async ({ page }) => {
   const unexpected = await setup(page);
   await page.goto("/GSCM401ERP/");
