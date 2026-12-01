@@ -24,7 +24,7 @@ supabase functions deploy pos-checkout --project-ref skfmrqrsmnsmoniyuzdq --no-v
 
 ## 2. Apply the additive database migration
 
-Open Supabase SQL Editor, create a new query, paste the complete [complete audited ERP upgrade](../supabase/rollout/20261201_erp_upgrade.sql), and run it once. The result should say **ERP release ready**. Do not rerun foundation seeds or reset the project.
+Open Supabase SQL Editor, create a new query, paste the complete [complete audited ERP upgrade](../supabase/rollout/20261201_erp_upgrade.sql), and run it once. The result should say **ERP release ready**. Then run migrations 202612010012_paid_order_cancellation.sql and 202612010013_exchange_balance_payments.sql from the repository in that order before publishing the frontend. Do not rerun foundation seeds or reset the project.
 
 This adds an optional order-channel field, staff-only POS preparation, and server-only verified posting. It reserves all units before opening payment and rejects shortages. The existing webhook's `confirm_test_checkout` entry point now routes POS orders into immediate stock fulfillment and POS financial posting; existing online orders retain their original flow. Payment amount, USD currency, sandbox session binding and retry identity are validated.
 

@@ -19,3 +19,6 @@ verify_jwt = true
 # The handler verifies the user's bearer token with Auth and checks staff access.
 [functions.pos-checkout]
 verify_jwt = false
+
+[functions.exchange-balance-checkout]
+verify_jwt = false

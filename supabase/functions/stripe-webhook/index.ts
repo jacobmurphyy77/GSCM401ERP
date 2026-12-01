@@ -34,6 +34,12 @@ Deno.serve(async (request) => {
   const admin = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
   if (event.type === "checkout.session.expired") {
     const session = event.data.object as Stripe.Checkout.Session;
+    const exchangeId = session.metadata?.exchange_id;
+    if (exchangeId) {
+      const { error } = await admin.rpc("clear_expired_exchange_balance_session", { p_exchange_id: exchangeId, p_session_id: session.id });
+      if (error) return new Response("Could not clear expired exchange checkout", { status: 500 });
+      return new Response("ok", { status: 200 });
+    }
     const orderId = session.metadata?.order_id;
     if (orderId) {
       const { data: order, error: orderError } = await admin.from("sales_orders").select("id,stripe_checkout_session_id").eq("id", orderId).maybeSingle();
@@ -47,6 +53,17 @@ Deno.serve(async (request) => {
 
   if (event.type !== "checkout.session.completed") return new Response("ok", { status: 200 });
   const session = event.data.object as Stripe.Checkout.Session;
+  const exchangeId = session.metadata?.exchange_id;
+  if (exchangeId) {
+    if (session.payment_status !== "paid" || session.mode !== "payment" || session.client_reference_id !== exchangeId) return new Response("Exchange checkout is not paid or linked", { status: 400 });
+    const paymentIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+    const { data: completed, error } = await admin.rpc("complete_exchange_balance_payment", {
+      p_exchange_id: exchangeId, p_session_id: session.id, p_payment_intent_id: paymentIntent,
+      p_amount_cents: session.amount_total, p_currency: session.currency,
+    });
+    if (error || !completed) return new Response("Could not confirm exchange balance payment", { status: 500 });
+    return new Response("ok", { status: 200 });
+  }
   const orderId = session.metadata?.order_id;
   if (!orderId || session.payment_status !== "paid") return new Response("Checkout is not paid", { status: 400 });
 
