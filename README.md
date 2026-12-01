@@ -69,3 +69,9 @@ Set Supabase **Authentication → URL Configuration → Site URL** to the publis
 ## Operations upgrade
 
 See [the operations release guide](docs/OPERATIONS-RELEASE.md) for camera/USB barcode scanning, printable labels, bike-specific components, task queues, manager employee creation, customer order journeys, filterable reports and supplier workflows. Read-only live checks confirm migrations 004–006 are reflected in the catalog/workflow tables, and the manager has confirmed the Team access list loads. All 35 model-specific part prices use proportional stored bike costs with a 50% markup. No npm command is needed to use the hosted app.
+
+## Report drill-downs
+
+Every headline number in Reports (and every Profit & Loss line) opens a "Behind the number" window: the formula with the live values filled in, and the stored records that add up to it — journal entries for revenue/COGS/expenses, booked orders, each stock bin's on hand × weighted average cost (click a bin for its cost movements), turnover by product, and every purchase order behind a supplier's actual-versus-quoted lead time. Each window can be searched and exported to CSV. The replenishment table can show active items, only items needing reorder, or all bins including legacy parts, and shows days of supply and an order-by date for every active item with demand.
+
+Apply `supabase/migrations/202611300009_supplier_history_and_cost_trail.sql` once in the Supabase SQL editor. It adds eight closed, settled historical purchase orders per supplier (demo history, like the generated sales; it does not change stock, costs or financial entries) and lets staff read stock movements for the cost trail. Running it again does nothing.

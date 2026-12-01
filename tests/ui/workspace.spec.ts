@@ -203,6 +203,12 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await expect(page.getByText("Loading the operating records behind your reports…")).toHaveCount(0);
   await page.getByLabel("Report start date").fill("2026-01-01");
   await expect(page.locator(".report-kpis").getByText("Net revenue", { exact: true })).toBeVisible();
+  await page.locator(".report-kpis").getByRole("button", { name: /^Net revenue:/ }).click();
+  const drill = page.getByRole("dialog", { name: "Net revenue" });
+  await expect(drill).toContainText("BEHIND THE NUMBER");
+  await expect(drill.getByRole("columnheader", { name: "Amount in report" })).toBeVisible();
+  await drill.getByRole("button", { name: "Close details" }).click();
+  await expect(drill).toHaveCount(0);
   await page.getByRole("button", { name: "Inventory & replenishment", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Inventory value by location" })).toBeVisible();
   await page.locator(".report-filter-panel").getByRole("combobox", { name: "Location", exact: true }).selectOption({ label: "Logan Warehouse" });

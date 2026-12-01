@@ -131,3 +131,38 @@ test("weekly buckets are calendar-Monday based and CSV exports preserve values w
   const csv = reportsCsv(["Name", "Amount"], [["=HYPERLINK(\"x\")", -12], ["Wheel, 700c", 10]]);
   assert.ok(csv.includes("'=HYPERLINK")); assert.ok(csv.includes('"-12"')); assert.ok(csv.includes('"Wheel, 700c"'));
 });
+
+test("drill-down records add back to every headline number", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  const total = (rows) => Math.round(rows.reduce((sum, row) => sum + row.amount, 0) * 100) / 100;
+  assert.equal(total(report.ledger.filter((row) => row.account === "Revenue")), report.revenue);
+  assert.equal(total(report.ledger.filter((row) => row.account === "Cost of Goods Sold")), report.cogs);
+  assert.equal(total(report.ledger.filter((row) => row.account.includes("Expense"))), report.expenses);
+  assert.equal(report.bookedOrders.length, report.orderCount);
+  assert.equal(report.ledger.find((row) => row.id === "e3").reference, "Return · order #1");
+  // Item turnover splits period COGS by product; its parts add back to the company figure.
+  assert.equal(Math.round(report.itemTurnover.reduce((sum, row) => sum + row.cogs, 0) * 100) / 100, report.cogs);
+  assert.equal(report.itemTurnover.reduce((sum, row) => sum + row.value, 0), report.inventoryValue);
+  assert.ok(Math.abs(report.annualizedTurnover - report.turnover * 365 / 31) < 1e-9);
+});
+
+test("supplier scorecards expose each purchase order behind actual versus quoted lead time", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  const b = report.supplierScores.find((row) => row.id === "s2");
+  const received = b.purchases.filter((row) => row.actualLeadDays !== null);
+  assert.equal(received.length, b.completedOrders);
+  assert.equal(received.reduce((sum, row) => sum + row.actualLeadDays, 0) / received.length, b.actualLeadDays);
+  assert.equal(b.purchases.find((row) => row.poNumber === 1).actualLeadDays, 6);
+  assert.equal(b.purchases.find((row) => row.poNumber === 1).daysLate, -1);
+  assert.equal(b.purchases.every((row) => row.quotedLeadDays === 7), true);
+});
+
+test("order-by dates are shown for active items with demand and never invented without demand", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  for (const row of report.stock.filter((entry) => entry.replenishmentEligible)) {
+    if (row.daysOfSupply !== null) assert.equal(row.orderBy, new Date(Date.parse("2026-11-01T00:00:00Z") + (row.daysOfSupply - row.leadTimeDays) * 86400000).toISOString().slice(0, 10));
+    else assert.equal(row.orderBy === null, !row.low);
+  }
+  const quiet = buildReports({ ...data, entries: [] }, filters, "2026-11-01");
+  assert.equal(quiet.stock.every((row) => row.daysOfSupply === null), true);
+});
