@@ -529,7 +529,8 @@ export default function OperationsWorkspace() {
       });
       if (error || data?.error) setNotice(data?.error ?? error?.message ?? "Exchange payment could not be checked.");
       else if (data?.paid) setNotice("Exchange payment received and linked to the exchange.");
-      else setNotice("Checkout was cancelled. The balance is still due; you can retry payment here.");
+      else if (data?.cancelled) setNotice("Checkout was cancelled. The balance is still due; you can retry payment here.");
+      else setNotice("Payment is not confirmed yet. Check the exchange status before retrying.");
       if (exchangeId) {
         const { data: exchange } = await supabase.from("exchange_records")
           .select("id,refund_amount,replacement_total,balance_due,balance_payment_status,stripe_payment_intent_id,balance_paid_at")
