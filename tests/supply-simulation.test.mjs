@@ -120,3 +120,11 @@ test('the horizon caps stepping and derived KPIs handle an empty day-zero ledger
   assert.equal(m.service, null); assert.equal(m.onTime, null); assert.equal(m.cycleDays, null);
   const final = runSimulation(c, 100).at(-1); assert.equal(final.day, 14); assert.equal(advanceSimulation(c, final), final);
 });
+
+
+test('quality splits preserve every cent even with fractional-cent weighted batch costs', () => {
+  const c = simple(); c.products[0].dailyDemand = 2; c.parts[0].cost = .005; c.parts[0].opening = 1000; c.bom[0].quantity = 1; c.laborCost = 0; c.defectRate = .5;
+  const states = runSimulation(c);
+  assert(states.at(-1).builds.some(b => b.good === 1 && b.scrap === 1));
+  for (const s of states) assert.equal(reconciliation(c, s).financeDifference, 0, `day ${s.day}`);
+});

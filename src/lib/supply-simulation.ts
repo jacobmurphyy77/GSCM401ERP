@@ -148,8 +148,11 @@ export function advanceSimulation(c: SimConfig, previous: SimState): SimState {
   }
   for (const b of s.builds.filter(b => b.good === null && b.due <= s.day)) {
     b.scrap = Array.from({ length: b.quantity }, (_, i) => random(c.seed, 'qc', b.id, i) < c.defectRate).filter(Boolean).length; b.good = b.quantity - b.scrap;
-    put(s.factory[b.productId], b.good, round(b.good * b.unitCost));
-    add(s, 'good', b.good); add(s, 'rejected', b.scrap); add(s, 'scrap', round(b.scrap * b.unitCost));
+    const scrapValue = round(b.scrap * b.unitCost);
+    // Allocate the rounding remainder to good output: never create a cent when a batch is split.
+    const goodValue = round(round(b.quantity * b.unitCost) - scrapValue);
+    put(s.factory[b.productId], b.good, goodValue);
+    add(s, 'good', b.good); add(s, 'rejected', b.scrap); add(s, 'scrap', scrapValue);
     event(s, 'production', `${b.good} bikes passed quality`, `${b.id} · ${c.products.find(p => p.id === b.productId)!.name} · ${b.scrap} scrapped; components and assembly cost written off.`, b.id);
   }
   for (const t of s.shipments.filter(t => !t.arrived && t.due <= s.day)) {
@@ -229,7 +232,7 @@ export function reconciliation(c: SimConfig, s: SimState) {
   const products = c.products.map(p => ({ id: p.id, difference: s.openingFinished[p.id] + sum(s.builds.filter(w => w.productId === p.id).map(w => w.good ?? 0)) - finishedUnits(s, p.id) - sum(s.orders.filter(o => o.productId === p.id).map(o => o.delivered)) }));
   const m = simulationMetrics(s);
   const financeDifference = round((s.cash + m.inventory) - (c.openingCash + s.openingValue + m.profit));
-  return { parts, products, demandDifference: s.totals.demand - s.totals.delivered - m.backlog, buildDifference: s.totals.started - s.totals.good - s.totals.rejected - m.inProduction, financeDifference, balanced: parts.every(p => p.difference === 0) && products.every(p => p.difference === 0) && Math.abs(financeDifference) <= .1 && s.totals.demand === s.totals.delivered + m.backlog && s.totals.started === s.totals.good + s.totals.rejected + m.inProduction };
+  return { parts, products, demandDifference: s.totals.demand - s.totals.delivered - m.backlog, buildDifference: s.totals.started - s.totals.good - s.totals.rejected - m.inProduction, financeDifference, balanced: parts.every(p => p.difference === 0) && products.every(p => p.difference === 0) && financeDifference === 0 && s.totals.demand === s.totals.delivered + m.backlog && s.totals.started === s.totals.good + s.totals.rejected + m.inProduction };
 }
 export function runSimulation(c: SimConfig, days = c.horizon): SimState[] { const states = [createSimState(c)]; for (let d = 0; d < Math.min(days, c.horizon); d++) states.push(advanceSimulation(c, states.at(-1)!)); return states; }
 
