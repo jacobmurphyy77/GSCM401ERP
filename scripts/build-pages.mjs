@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { pagesBasePath } from "./pages-path.mjs";
 
 const repository = process.env.GITHUB_REPOSITORY || "jacobmurphyy77/GSCM401ERP";
-const repositoryName = repository.split("/").at(-1);
-const basePath = repositoryName?.endsWith(".github.io") ? "" : `/${repositoryName}`;
+const basePath = pagesBasePath(repository, process.env.NEXT_PUBLIC_BASE_PATH);
 
 execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
   env: {
