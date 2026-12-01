@@ -6,7 +6,7 @@ import Link from "next/link";
 import { Brand } from "./brand";
 import { isEmployeeRole } from "@/src/lib/storefront";
 import { BarcodeLabels, BarcodeScanner } from "./barcode-tools";
-import { findBarcodeItem } from "@/src/lib/barcodes";
+import { findBarcodeItem, resolveRetailBarcode } from "@/src/lib/barcodes";
 import { operationTasks, readAllRows, TaskModule } from "@/src/lib/operations";
 import { TaskBadge } from "./operations-hub";
 import { OperationsOverview, ConnectedOrderSupply, type PlanAction } from "./connected-operations";
@@ -274,8 +274,15 @@ export default function OperationsWorkspace() {
 
   async function scanBarcode(value: string) {
     setBarcode(value);
-    const found = findBarcodeItem(retailItems,value);
-    if (!found || Number(found.sale_price)<=0) { setNotice("No retail product matches that barcode."); throw new Error("No retail product matches that barcode."); }
+    const result = resolveRetailBarcode(items, retailItems.map(item=>item.id), value);
+    let error = "";
+    if (result.kind === "not-loaded") error = "Products have not loaded yet. Refresh data, then scan again.";
+    else if (result.kind === "unknown") error = `Barcode ${result.barcode} is not in the loaded catalog. Check the printed value or refresh data if this is a new product.`;
+    else if (result.kind === "ambiguous") error = `Barcode ${result.barcode} matches more than one product. Ask a manager to correct the labels.`;
+    else if (result.kind === "inventory-only") error = `${result.item.name} (${result.item.sku}) has an inventory-only label. Choose the correct bike-specific product in POS and print its Retail / POS label. Nothing was added to the sale.`;
+    if (error) { setNotice(error); throw new Error(error); }
+    if (result.kind !== "sellable") return;
+    const found = result.item;
     setCart((current) => ({ ...current, [found.id]: (current[found.id] ?? 0) + 1 }));
     setNotice(`${found.name} added to the sale.`); setBarcode("");
   }
@@ -495,7 +502,7 @@ export default function OperationsWorkspace() {
           </>}
           {module === "mrp" && <section className="panel"><h2>Four-week material requirements</h2><p className="muted">Weekly requirements are rolled up by component from confirmed orders, then netted against unreserved warehouse stock and open purchase orders.</p><Rows rows={mrp.filter(matches)} columns={[["requirement_date","Week of"],["location_name","Location"],["parent_item","Bike demand"],["component_item","Component"],["gross_requirement","Gross need"],["on_hand","Available"],["open_purchase_quantity","On PO"],["suggested_order_quantity","Suggested order"],["order_by_date","Order by"]]} />{mrp.filter(matches).filter((row)=>Number(row.suggested_order_quantity)>0).map((row,index)=><div className="record-row" key={`${row.component_item_id}-${row.requirement_date}-${index}`}><div><strong>{String(row.component_item)}</strong><span>{String(row.suggested_order_quantity)} required · order by {String(row.order_by_date)}</span></div><button className="secondary" onClick={()=>purchaseFromPlan(row)}>Prepare purchase order</button></div>)}</section>}
           {module === "reports" && <ReportsWorkspace supabase={supabase}/>}
-          {module === "barcodes" && <BarcodeLabels items={items}/>}
+          {module === "barcodes" && <BarcodeLabels items={items} sellableIds={retailItems.map(item=>item.id)}/>}
           {module === "employees" && profile?.role==="manager" && <EmployeeManagement role={String(profile.role)} onChanged={()=>void refresh()}/>}
           {module === "system" && <>{!operationsReady&&profile?.role==="manager"&&<section className="panel"><h2>Operations database update pending</h2><p>The new catalog, atomic exchange, pickup, and supplier-payment workflows are prepared in the repository release guide. Existing orders and inventory remain available.</p><a href="https://github.com/jacobmurphyy77/GSCM401ERP/blob/setup/nextjs-supabase/docs/OPERATIONS-RELEASE.md" target="_blank" rel="noreferrer">Open operations release guide</a></section>}<section className="panel"><h2>System & tools</h2><p className="muted">Wasatch Cycle Works connects customer orders, shared inventory, purchasing, production, and financial records.</p><div className="system-tools"><article><h3>Application</h3><p>Next.js · TypeScript · React</p><p>Hosted on GitHub Pages</p></article><article><h3>Data & access</h3><p>Supabase PostgreSQL · Auth · Realtime · Edge Functions</p></article><article><h3>Payments & scanning</h3><p>Stripe sandbox Checkout · Code 128 labels · ZXing camera scanner</p></article><article><h3>Development</h3><p>Built with OpenAI Codex and GitHub.</p><a href="https://github.com/jacobmurphyy77/GSCM401ERP" target="_blank" rel="noreferrer">View source and setup documentation</a></article></div></section><section className="panel"><h2>How the ERP connects</h2><dl><dt>Material requirements</dt><dd>Confirmed bike demand × component quantity per BOM, netted against unreserved stock and incoming purchase orders.</dd><dt>Order-by date</dt><dd>The requirement date moved earlier by the component’s stored lead time.</dd><dt>Financial results</dt><dd>Revenue reflects stored selling prices and discounts. Sales tax is tracked separately; COGS follows the item’s stored inventory cost.</dd><dt>Production quality</dt><dd>Good units, scrap, and actual start/finish times drive yield and throughput measures.</dd></dl></section><EmployeePasswordChange/></>}
           {module === "production" && <>

@@ -10,13 +10,33 @@ export function printableBarcode(value: unknown): boolean {
   return barcode.length > 0 && barcode.length <= 48 && /^[\x20-\x7e]+$/.test(barcode);
 }
 
-export function findBarcodeItem<T extends BarcodeItem>(items: T[], value: unknown): T | null {
+function barcodeMatches<T extends BarcodeItem>(items: T[], value: unknown): T[] {
   const scanned = normalizeBarcode(value);
-  if (!scanned) return null;
+  if (!scanned) return [];
   const exact = items.filter((item) => normalizeBarcode(item.barcode) === scanned);
-  if (exact.length) return exact.length === 1 ? exact[0] : null;
-  const skuMatches = items.filter((item) => item.sku.toUpperCase() === scanned.toUpperCase());
-  return skuMatches.length === 1 ? skuMatches[0] : null;
+  if (exact.length) return exact;
+  return items.filter((item) => item.sku.toUpperCase() === scanned.toUpperCase());
+}
+
+export function findBarcodeItem<T extends BarcodeItem>(items: T[], value: unknown): T | null {
+  const matches = barcodeMatches(items, value);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export type RetailBarcodeResult<T extends BarcodeItem> =
+  | { kind: "sellable" | "inventory-only"; item: T; barcode: string }
+  | { kind: "not-loaded" | "unknown" | "ambiguous"; barcode: string };
+
+/** Match the whole catalog first so a historical SKU is never called unknown or
+ * silently substituted with a different bike model's price and stock. */
+export function resolveRetailBarcode<T extends BarcodeItem>(items: T[], sellableIds: readonly string[], value: unknown): RetailBarcodeResult<T> {
+  const barcode = normalizeBarcode(value);
+  if (!items.length) return { kind: "not-loaded", barcode };
+  const matches = barcodeMatches(items, barcode);
+  if (!matches.length) return { kind: "unknown", barcode };
+  if (matches.length > 1) return { kind: "ambiguous", barcode };
+  const item = matches[0];
+  return { kind: sellableIds.includes(item.id) ? "sellable" : "inventory-only", item, barcode };
 }
 
 export function barcodeLabelData<T extends BarcodeItem>(items: T[]) {

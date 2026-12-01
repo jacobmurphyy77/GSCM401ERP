@@ -36,6 +36,8 @@ update public.profiles set role = 'manager' where id = '<auth-user-id>';
 
 ## ERP walkthrough notes
 
+For the rubric's POS and barcode capabilities, read [Understanding POS and barcodes](docs/POS-AND-BARCODES.md): exact transaction flow, prices versus inventory costs, receipt/report calculations, printed scanning, receiving, adjustments and demo explanations.
+
 - A paid pickup order reserves available stock. Unfilled quantities remain visible as a backorder with an estimated date; the order contributes component demand to the MRP view.
 - MRP groups confirmed demand into weekly component requirements from the bike bill of materials, subtracts on-hand inventory and open purchase quantities, and calculates the latest order date from the component lead time.
 - A purchase receipt updates inventory quantity and weighted average cost. Production issues BOM components and records good and scrapped output. Fulfillment reduces reserved and on-hand stock.

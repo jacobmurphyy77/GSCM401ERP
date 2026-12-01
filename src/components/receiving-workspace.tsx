@@ -1,9 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { BarcodeScanner } from "./barcode-tools";
+import { findBarcodeItem, type BarcodeItem } from "@/src/lib/barcodes";
 
 type Row=Record<string,unknown>;
-type Item={id:string;name:string;sku:string};
+type Item=BarcodeItem;
 type Location={id:string;name:string};
 type Supplier={id:string;name:string};
 type Employee={id:string;display_name:string};
@@ -27,6 +29,7 @@ function ReceivingOrder({order,items,location,supplier,employee,busy,onReceive,o
   const lines=useMemo(()=>(order.purchase_order_lines as Row[]|undefined)??[],[order.purchase_order_lines]);
   const [quantities,setQuantities]=useState<Record<string,string>>({});
   const [confirmed,setConfirmed]=useState<Record<string,boolean>>({});
+  const [scanNotice,setScanNotice]=useState("");
   const open=!['received','closed','cancelled'].includes(String(order.status));
   const selections=useMemo(()=>lines.map(line=>{
     const itemId=String(line.item_id),remaining=Math.max(0,Number(line.quantity_ordered)-Number(line.quantity_received));
@@ -34,13 +37,29 @@ function ReceivingOrder({order,items,location,supplier,employee,busy,onReceive,o
     return {item_id:itemId,quantity,remaining,confirmed:confirmed[itemId]===true};
   }).filter(line=>line.quantity>0),[lines,quantities,confirmed]);
   const canPost=open&&selections.length>0&&selections.every(line=>line.confirmed);
+  function scanItem(value:string){
+    if(busy||!open)throw new Error("This purchase order is not available for receiving right now.");
+    const item=findBarcodeItem(items,value);
+    if(!item)throw new Error("No unique inventory item matches this barcode. Check the printed value or refresh data.");
+    const line=lines.find(row=>row.item_id===item.id);
+    if(!line)throw new Error(`${item.name} is not on PO-${String(order.po_number)}. Open the matching purchase order instead.`);
+    const remaining=Math.max(0,Number(line.quantity_ordered)-Number(line.quantity_received));
+    const current=Math.max(0,Math.min(remaining,Math.trunc(Number(quantities[item.id]??0)||0)));
+    if(current>=remaining)throw new Error(`All outstanding units of ${item.name} are already in this receipt or were previously received.`);
+    const quantity=current+1;
+    setQuantities(draft=>({...draft,[item.id]:String(quantity)}));
+    setConfirmed(draft=>({...draft,[item.id]:false}));
+    setScanNotice(`${item.name}: ${quantity} ${quantity===1?'unit':'units'} in this receipt draft. Confirm the quantity before posting; inventory has not changed.`);
+  }
   async function submit(){
     if(!canPost)return;
     await onReceive(String(order.id),selections.map(line=>({item_id:line.item_id,quantity:line.quantity,confirmed:true as const})));
-    setQuantities({});setConfirmed({});
+    setQuantities({});setConfirmed({});setScanNotice("");
   }
   return <details className="receiving-order" open={open}><summary><div><strong>PO-{String(order.po_number)}</strong><span>{supplier?.name??'Supplier'} · {location?.name??'Inventory location'}</span></div><div><span className={`receiving-status status-${String(order.status)}`}>{String(order.status).replaceAll('_',' ')}</span><small>Created by {employee?.display_name||'System / imported record'}</small></div></summary>
     <div className="receiving-order-body"><div className="receiving-meta"><span>Ordered {String(order.ordered_at??'—')}</span><span>Expected {String(order.expected_at??'—')}</span><button className="link-button" onClick={()=>onView(String(order.id))}>View purchase order</button></div>
+      {open&&<div className="workspace-tools"><BarcodeScanner onScan={scanItem} title={`Scan to receive · PO-${String(order.po_number)}`} buttonLabel="Scan items for this PO" disabled={busy}/><p className="muted">Each scan adds one unit to this receipt draft. Review and confirm quantities before posting.</p></div>}
+      {scanNotice&&<p className="barcode-tool-status" role="status">{scanNotice}</p>}
       <div className="table-scroll"><table><thead><tr><th>SKU / item</th><th>Ordered</th><th>Previously received</th><th>Outstanding</th><th>Received now</th><th>Quantity confirmation</th></tr></thead><tbody>{lines.map(line=>{
         const item=items.find(row=>row.id===line.item_id),itemId=String(line.item_id),remaining=Math.max(0,Number(line.quantity_ordered)-Number(line.quantity_received));
         const entered=Math.max(0,Math.min(remaining,Math.trunc(Number(quantities[itemId]??0)||0)));
