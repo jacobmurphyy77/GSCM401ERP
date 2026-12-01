@@ -1,10 +1,10 @@
 # Understanding POS and barcodes in Wasatch Cycle Works
 
-This guide explains the implemented system for the course rubric. Values in the worked example are practice arithmetic, not a claim about current stock or prices. During the live demo, let the professor choose the products and quantities and show the resulting changes in stored records.
+This guide describes the Stripe POS payment release for the course rubric. Apply the [POS Stripe setup](POS-STRIPE-SETUP.md) before publishing this frontend; the live site retains the earlier immediate-payment behavior until that release is deployed. Values in the worked example are practice arithmetic, not a claim about current stock or prices. During the live demo, let the professor choose the products and quantities and show the resulting changes in stored records.
 
 ## The explanation to understand first
 
-“A barcode identifies a product. Scanning adds that product to a proposed transaction. Completing the transaction asks the database to validate prices, stock, taxes and discounts, then save the order, reduce inventory and record its financial effects together. The receipt and reports read those saved results.”
+“A barcode identifies a product. Scanning adds that product to a proposed transaction. Starting payment asks the database to validate prices, stock, taxes and discounts and hold the items. After Stripe verifies the test payment, the database fulfills the order, reduces inventory and records its financial effects together. The receipt and reports read those saved results.”
 
 Scanning alone never sells, receives or adjusts stock. The employee must submit the relevant operation. All modules use the same Supabase product and location records, so a component sold to a customer is no longer available for production.
 
@@ -13,7 +13,9 @@ flowchart LR
   Label[Printed Code 128 label] --> Decode[Camera or USB reads value]
   Decode --> Match[Find exact catalog item]
   Match --> Cart[Cart: item ID and quantity]
-  Cart --> SQL[Complete sale: database transaction]
+  Cart --> Hold[Prepare unpaid order and hold stock]
+  Hold --> Stripe[Stripe test-card payment]
+  Stripe --> SQL[Server verifies payment and posts sale]
   SQL --> Stock[Inventory and movement audit]
   SQL --> Order[Saved order and receipt lines]
   SQL --> Ledger[Revenue, COGS and tax records]
@@ -41,14 +43,17 @@ Lookup preserves leading zeroes, removes scanner framing/Enter characters, and t
 1. The employee signs in with an assigned staff role and opens **Point of sale**.
 2. The selected storefront determines the city and stored tax rate for the sale.
 3. Clicking a product, entering a barcode followed by Enter, or using **Scan with camera** adds one unit to the cart. Scanning the same item again increases its existing line quantity. Different SKUs remain separate lines.
-4. The cart is a proposal in browser memory. Its displayed totals are a preview; no stock has moved yet.
-5. A customer can be selected, or the sale can be a guest sale. `WRIGHTISCOOL` gives the stored 15% discount. POS requires a selected customer for a first-order-only discount and rejects it if that customer already has a fulfilled or closed sale. A preview of the discount is not proof of eligibility.
-6. **Complete sale** calls the Supabase `checkout_pos` database function with location ID, customer ID, item IDs, quantities and optional discount code. The browser does not supply trusted prices, costs or tax totals.
-7. The database checks staff access, a valid storefront, active priced products, positive whole quantities, no duplicate item lines, available stock, and discount eligibility. It calculates the final amounts from stored data.
-8. If validation passes, one transaction writes the sale and its stock and financial effects. A failure rolls back the transaction. For example, a shortage on the second line cannot leave the first line sold by itself.
-9. The interface reads the saved order and line snapshots to show the receipt and refreshes the workspace.
+4. The cart is a browser draft, saved per employee when local storage is available. Its displayed totals are a preview; no stock has moved yet.
+5. A customer can be selected, or the sale can be a guest sale. `WRIGHTISCOOL` gives the stored 15% discount. POS requires a selected customer for a first-order-only discount and rejects it if that customer already has a paid sale or an unfinished checkout holding that discount. A preview is not proof of eligibility.
+6. **Pay with Stripe (test)** calls the staff-only `pos-checkout` function. It prepares an unpaid order using location, customer, item IDs, quantities and discount code. The database reads authoritative prices and tax rates, validates eligibility and holds all requested stock. On-hand quantities and revenue remain unchanged while payment is pending.
+7. Stripe opens a test-card checkout for the stored order total. The selected customer's email is prefilled; guests enter an email in Stripe. No card number or CVC is stored in Supabase.
+8. A server retrieves the Stripe session, or receives a verified webhook, and checks sandbox mode, paid status, session/order binding, currency and amount. A success URL alone cannot mark a sale paid.
+9. Verified payment fulfills the POS order in one database transaction: on-hand and reserved quantities decrease, movement records and revenue/COGS/tax entries post, and the order becomes paid and fulfilled. The interface then reads the saved receipt.
+10. **Unfinished POS payments** can be resumed, checked or cancelled. Cancelling expires the Stripe session and releases its unpaid stock hold. A failed return or lost response can be recovered without paying a second time. The browser keeps the current cart per employee when local storage is available.
 
-POS records the sale as paid and fulfilled immediately. Employee POS does not itself authorize a bank card through Stripe. The customer website's Stripe sandbox checkout is a separate payment path. Explain this distinction if asked how money is collected.
+The employee and customer website both use Stripe sandbox payments, with separate order workflows. No real money is charged in test mode. Customer online orders remain available for later fulfillment; verified POS payments fulfill their held items immediately.
+
+Stripe payment occurs outside the database transaction. If payment succeeds but its return or database posting fails, recover/check that saved session before attempting another payment. The webhook and verification paths can retry the same posting.
 
 ## Which inventory is reduced?
 
@@ -56,26 +61,26 @@ Inventory is keyed by **item plus location**, not just item. Available stock is:
 
 `available = on_hand − reserved`
 
-Reserved units belong to other orders and cannot be sold as free POS stock. For example, 5 on hand with 1 reserved means 4 available. Selling 1 through POS leaves 4 on hand, 1 reserved and 3 available. POS does not remove someone else's reservation.
+Reserved units belong to other orders and cannot be sold as free POS stock. For example, 5 on hand with 1 reserved means 4 available. While its payment is open, one additional unit is reserved. Completing that payment leaves 4 on hand, 1 reserved and 3 available. POS does not remove someone else's reservation.
 
 Finished bikes come from the selected city's storefront. Retail parts come from that city's back warehouse, which also supplies production. A component sale therefore reduces the warehouse row even though its revenue and tax are associated with the storefront. Check that warehouse when demonstrating the before/after quantity.
 
 Selling a completed bike does not consume its components a second time. Production already issued those components when building the bike. POS reduces the finished-bike inventory. Selling a spare tire directly reduces tire inventory and can increase future material shortages.
 
-Database row locks prevent two simultaneous operations from both consuming the same free units. The interface also blocks immediate double-click submissions. There is no general POS request-id mechanism guaranteeing that arbitrary retries create exactly one sale: after an uncertain network outcome, look for the saved order before submitting again.
+Database row locks protect stock holds from competing sales. A request ID binds retries to the same employee, customer, storefront, products and discount; a Stripe idempotency key reuses that order's payment session. Payment confirmation also checks whether the sale is already paid. After an uncertain outcome, resume or check the saved checkout instead of creating another request.
 
 ## Exactly what is stored when a sale completes
 
 | Record | What changes | Why it matters |
 | --- | --- | --- |
-| `sales_orders` | New paid, fulfilled order with storefront, customer, totals, creator and timestamps | Receipt header and sale history |
+| `sales_orders` | Prepared unpaid order becomes paid and fulfilled, retaining storefront, customer, totals, creator and timestamps | Receipt header and sale history |
 | `sales_order_lines` | Item, quantity, saved selling price, saved inventory cost, fulfillment quantity and inventory source | Later price changes do not rewrite old sales |
 | `inventory` | Source-location on-hand quantity decreases | Shared availability and valuation update |
 | `inventory_movements` | Negative `POS_SALE` movement with order reference, employee, time and unit cost | Audit trail explaining the stock change |
 | `financial_entries` | Net revenue credit and cost-of-goods-sold debit | Financial reporting |
 | `financial_entries` tax posting | Sales Tax Payable credit for a positive tax amount, through the paid-order trigger | Tax collected remains separate from business revenue |
 
-These operations are in the same database transaction, including the tax trigger. This is a simplified operational ledger. It does not post every balancing Cash and Inventory entry of a complete general ledger, so do not describe it as a full double-entry accounting package.
+The final stock and financial posting operations are in the same database transaction, including the tax trigger. This is a simplified operational ledger. It does not post every balancing Cash and Inventory entry of a complete general ledger, so do not describe it as a full double-entry accounting package.
 
 The receipt shows the saved order number, timestamp, item quantities and prices, subtotal, discount, tax and paid total. Reading the receipt happens after the sale commits; a receipt display failure does not automatically undo a successful sale.
 
@@ -153,7 +158,7 @@ The earlier generic error “No retail product matches that barcode” combined 
 
 ## Demonstrating understanding in the live walkthrough
 
-Use the professor's selected products and quantities, rather than a memorized scenario. Before posting, identify the source location, on-hand units, reserved units and WAC. Scan the printed labels into more than one cart line, explain the discount eligibility and show the tax preview. Complete the sale once, read its saved receipt, then show the negative stock movements and the revenue/COGS changes in reports. Explain any date/location filters used.
+Use the professor's selected products and quantities, rather than a memorized scenario. Before posting, identify the source location, on-hand units, reserved units and WAC. Scan the printed labels into more than one cart line, explain the discount eligibility and show the tax preview. Open Stripe test payment, complete it once, read the verified saved receipt, then show the negative stock movements and the revenue/COGS changes in reports. Explain any date/location filters used.
 
 For receiving, show that a scan changes the draft only, then that confirmed posting changes inventory and creates a supplier-receipt movement. For adjustments, explain why a count discrepancy is a delta and why the reason code matters. Avoid making an irreversible demo sale merely to check whether the camera works: scanning into a cart and removing the item is enough to test product identification.
 
@@ -169,11 +174,14 @@ Useful answers to likely questions:
 
 ## Source map for deeper study
 
-- `src/components/operations-workspace.tsx`: cart, POS scan handler, checkout RPC, receipt and inventory adjustment selection.
+- `src/components/operations-workspace.tsx`: cart, POS scan handler, saved receipt and inventory adjustment selection.
+- `src/components/pos-payment.tsx`: Stripe redirect/verification, checkout retries and saved-payment controls.
+- `supabase/functions/pos-checkout/index.ts`: staff payment endpoint and Stripe verification.
 - `src/components/barcode-tools.tsx`: camera lifecycle, manual/USB modal, Code 128 SVG generation and printing.
 - `src/lib/barcodes.ts`: normalization, exact lookup, retail eligibility classification and label validation.
 - `src/components/receiving-workspace.tsx`: scanned receipt drafts and per-line confirmation.
-- `supabase/migrations/202611160002_retail_parts.sql`: current POS transaction and storefront/warehouse source selection.
+- `supabase/migrations/202612010010_pos_stripe_payments.sql`: unpaid POS preparation, full stock holds, verified fulfillment and financial posting.
+- `supabase/migrations/202611160002_retail_parts.sql`: storefront/warehouse source selection and the legacy internal sale helper used by exchanges.
 - `supabase/migrations/202611170005_operations_workflows.sql`: tax posting and returns workflows.
 - `supabase/migrations/202611170009_inventory_receiving.sql`: confirmed receiving and manual adjustment operations.
 - `src/lib/reporting.ts`: report calculations.

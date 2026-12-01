@@ -10,8 +10,9 @@ const fakeToken = `${encoded({ alg: "HS256", typ: "JWT" })}.${encoded({ sub: man
 const fakeSession = { access_token: fakeToken, refresh_token: "MOCK-REFRESH-NOT-A-CREDENTIAL", expires_in: 86400, expires_at: 4102444800, token_type: "bearer", user: manager };
 
 type WorkflowState={tables:Record<string,Row[]>;failOrders?:boolean;failSupply?:boolean;dispatchMissing?:boolean;mutations:string[]};
-async function setup(page: Page, authenticated = true, pos?: { calls: number }, workflow?:WorkflowState) {
-  const tables=workflow?.tables??data;
+type PosMock={calls:number;verifyPaid?:boolean;failCreate?:boolean;actions?:string[]};
+async function setup(page: Page, authenticated = true, pos?: PosMock, workflow?:WorkflowState) {
+  const tables=workflow?.tables??(pos?structuredClone(data):data);
   const unexpected: string[] = [];
   await page.addInitScript(() => {
     const state = window as Window & { mockCameraCalls?: number };
@@ -49,11 +50,23 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
       const customer=tables.customers.find(row=>row.id===order?.customer_id);
       return route.fulfill({status:200,headers,body:JSON.stringify({sent:true,recipient:customer?.email,message:`Receipt sent to ${customer?.email}.`})});
     }
-    if (pos && url.pathname === "/rest/v1/rpc/checkout_pos" && request.method() === "POST") {
-      pos.calls += 1;
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      const paid = data.sales_orders.find((order) => order.id === fixture.customerOrderId)!;
-      return route.fulfill({ status: 200, headers, body: JSON.stringify({ order_id: paid.id, order_number: paid.order_number, total: paid.total }) });
+    if (pos && url.pathname === "/functions/v1/pos-checkout" && request.method() === "POST") {
+      const body=request.postDataJSON();pos.actions?.push(body.action);
+      const order=tables.sales_orders.find(row=>row.id===fixture.customerOrderId)!;
+      if(body.action==='create'){
+        pos.calls+=1;await new Promise(resolve=>setTimeout(resolve,150));
+        if(pos.failCreate)return route.fulfill({status:503,headers,body:JSON.stringify({error:'Stripe is temporarily unavailable. Resume this checkout before trying again.'})});
+        Object.assign(order,{status:'placed',payment_status:'unpaid',created_by:manager.id,checkout_channel:'pos',checkout_request_id:body.request_id,stripe_checkout_session_id:'cs_test_posmock'});
+        return route.fulfill({status:200,headers,body:JSON.stringify({url:'https://checkout.stripe.com/c/pay/cs_test_posmock',session_id:'cs_test_posmock',order_id:order.id})});
+      }
+      if(body.action==='cancel'){
+        order.status='cancelled';
+        return route.fulfill({status:200,headers,body:JSON.stringify({cancelled:true,order_id:order.id,request_id:order.checkout_request_id})});
+      }
+      if(body.action==='verify'){
+        const paid=pos.verifyPaid!==false;if(paid)Object.assign(order,{status:'fulfilled',payment_status:'paid'});
+        return route.fulfill({status:200,headers,body:JSON.stringify({paid,order_id:order.id,order_number:order.order_number,total:order.total,request_id:order.checkout_request_id})});
+      }
     }
     if(workflow&&url.pathname.startsWith('/rest/v1/rpc/')&&request.method()==='POST'){
       const name=url.pathname.split('/').at(-1)!;const body=request.postDataJSON();workflow.mutations.push(name);
@@ -141,7 +154,7 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
   return unexpected;
 }
 
-async function employee(page: Page, pos?: { calls: number }, workflow?:WorkflowState) {
+async function employee(page: Page, pos?: PosMock, workflow?:WorkflowState) {
   const unexpected = await setup(page, true, pos, workflow);
   await page.goto("/GSCM401ERP/employee/");
   await expect(page.getByRole("heading", { name: "Good day, team" })).toBeVisible();
@@ -484,24 +497,61 @@ test("employee and customer layouts remain usable at 720px", async ({ page }) =>
 });
 
 
-test("two rapid POS submits create only one mocked sale and display its stored receipt", async ({ page }) => {
-  const pos = { calls: 0 };
+test("POS opens one Stripe checkout and displays a paid receipt only after server verification", async ({ page }) => {
+  const pos:PosMock = { calls: 0,actions:[] };
   const unexpected = await employee(page, pos);
+  await page.route('https://checkout.stripe.com/c/pay/cs_test_posmock',route=>route.fulfill({contentType:'text/html',body:'<h1>Local Stripe checkout fixture</h1>'}));
   await page.getByRole("button", { name: "Point of sale", exact: true }).click();
   await page.locator(".product-card").filter({ hasText: "PART-WHEEL-STREET" }).click();
-  const submit = page.getByRole("button", { name: "Complete sale", exact: true });
+  await page.locator(".product-card").filter({ hasText: "PART-WHEEL-STREET" }).click();
+  await page.locator(".product-card").filter({ hasText: "BIKE-STREET" }).click();
+  const submit = page.getByRole("button", { name: "Pay with Stripe (test)", exact: true });
   await expect(submit).toBeEnabled();
-  // Same-turn events exercise the synchronous mutation gate before an async RPC
-  // completes. The test route responds after150ms and never reaches Supabase.
+  await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  // Same-turn events exercise the synchronous gate before the function returns.
   await submit.evaluate((button) => {
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
+  await expect(page).toHaveURL('https://checkout.stripe.com/c/pay/cs_test_posmock');
+  expect(pos.calls).toBe(1);expect(pos.actions).toEqual(['create']);
+  await page.goto('/GSCM401ERP/employee/?pos_checkout=success&session_id=cs_test_posmock');
   await expect(page.getByRole("heading", { name: `Receipt · Order ${fixture.customerOrderNumber}`, exact: true })).toBeVisible();
   await expect(page.locator(".pos-receipt")).toContainText("Paid");
-  expect(pos.calls).toBe(1);
+  await expect(page.locator('.cart-row')).toHaveCount(0);
+  expect(pos.actions).toEqual(['create','verify']);
   expect(unexpected).toEqual([]);
   await page.locator(".pos-receipt").screenshot({ path: test.info().outputPath('mock-pos-receipt.png') });
+});
+
+test('a success URL cannot complete an unpaid POS payment; cancellation restores its cart',async({page})=>{
+  const pos:PosMock={calls:0,verifyPaid:false,actions:[]};const unexpected=await employee(page,pos);
+  await page.route('https://checkout.stripe.com/c/pay/cs_test_posmock',route=>route.fulfill({contentType:'text/html',body:'<h1>Local Stripe checkout fixture</h1>'}));
+  await page.getByRole('button',{name:'Point of sale',exact:true}).click();
+  await page.locator('.product-card').filter({hasText:'PART-WHEEL-STREET'}).click();
+  await page.getByRole('button',{name:'Pay with Stripe (test)',exact:true}).click();
+  await expect(page).toHaveURL('https://checkout.stripe.com/c/pay/cs_test_posmock');
+  await page.goto('/GSCM401ERP/employee/?pos_checkout=success&session_id=cs_test_posmock');
+  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('Payment is not complete');
+  await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Unfinished POS payments',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Cancel payment',exact:true}).click();
+  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('stock hold was released');
+  await expect(page.getByRole('heading',{name:'Unfinished POS payments',exact:true})).toHaveCount(0);
+  await expect(page.locator('.cart-row')).toContainText('Street Wheel');
+  await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  expect(pos.actions).toEqual(['create','verify','cancel']);expect(unexpected).toEqual([]);
+});
+
+test('a POS provider failure preserves the cart and cannot fall back to recording a paid sale',async({page})=>{
+  const pos:PosMock={calls:0,failCreate:true,actions:[]};const unexpected=await employee(page,pos);
+  await page.getByRole('button',{name:'Point of sale',exact:true}).click();
+  await page.locator('.product-card').filter({hasText:'PART-WHEEL-STREET'}).click();
+  await page.getByRole('button',{name:'Pay with Stripe (test)',exact:true}).click();
+  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('Stripe is temporarily unavailable');
+  await expect(page.locator('.cart-row')).toHaveCount(1);await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Complete sale',exact:true})).toHaveCount(0);
+  expect(pos.actions).toEqual(['create']);expect(unexpected).toEqual([]);
 });
 
 test('PO documents download without claiming delivery; explicit sending confirmation is stored',async({page})=>{

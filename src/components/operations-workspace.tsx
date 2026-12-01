@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { createClient } from "@/src/lib/supabase/client";
 import Link from "next/link";
 import { Brand } from "./brand";
-import { isEmployeeRole } from "@/src/lib/storefront";
+import { isEmployeeRole, parseSavedCart } from "@/src/lib/storefront";
 import { BarcodeLabels, BarcodeScanner } from "./barcode-tools";
 import { findBarcodeItem, resolveRetailBarcode } from "@/src/lib/barcodes";
 import { operationTasks, readAllRows, TaskModule } from "@/src/lib/operations";
@@ -17,6 +17,8 @@ import { ProcurementSettings } from "./procurement-settings";
 import { PurchaseOrderDocument } from "./purchase-order-document";
 import { OrdersWorkspace, OrderJourneyDrawer, orderNextStep, type EmployeeOrder, type OrderAction } from "./orders-workspace";
 import { ReceivingWorkspace } from "./receiving-workspace";
+import { PosPayment } from "./pos-payment";
+import { cartMatchesOrder } from "@/src/lib/checkout";
 
 type Row = Record<string, unknown>;
 type Item = { id: string; sku: string; name: string; sale_price: number; standard_cost: number; item_type: string; barcode: string; supplier_id?: string; reorder_point?: number; component_family?: string | null; compatible_bike_id?: string | null; lead_time_days?: number; ordering_cost?: number; annual_holding_cost?: number };
@@ -46,6 +48,9 @@ export default function OperationsWorkspace() {
   const [profileOwner, setProfileOwner] = useState<string | null>(null);
   const isStaff = profileOwner === session?.user.id && isEmployeeRole(profile?.role);
   const [module, setModule] = useState<ModuleKey>("overview");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("pos_checkout")) setModule("pos");
+  }, []);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [items, setItems] = useState<Item[]>([]);
@@ -75,6 +80,7 @@ export default function OperationsWorkspace() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [cart, setCart] = useState<Record<string, number>>({});
+  const [posDraftOwner, setPosDraftOwner] = useState<string | null>(null);
   const [discountCode, setDiscountCode] = useState("");
   const [promoPercent, setPromoPercent] = useState(0);
   const [barcode, setBarcode] = useState("");
@@ -116,6 +122,22 @@ export default function OperationsWorkspace() {
   const [workspaceUpdatedAt, setWorkspaceUpdatedAt] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [plannedOrderId, setPlannedOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isStaff || !session?.user.id) { setPosDraftOwner(null); return; }
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(`wcw-pos-draft-${session.user.id}`) ?? "null"); } catch { /* A corrupt draft starts empty. */ }
+    setCart(parseSavedCart(JSON.stringify(saved?.cart ?? {})));
+    if (typeof saved?.locationId === "string") setSelectedLocation(saved.locationId);
+    setSelectedCustomer(typeof saved?.customerId === "string" ? saved.customerId : "");
+    setDiscountCode(typeof saved?.discountCode === "string" ? saved.discountCode : "");
+    setPosDraftOwner(session.user.id);
+  }, [isStaff, session?.user.id]);
+
+  useEffect(() => {
+    if (!isStaff || !session?.user.id || posDraftOwner !== session.user.id) return;
+    try { localStorage.setItem(`wcw-pos-draft-${session.user.id}`, JSON.stringify({ cart, locationId: selectedLocation, customerId: selectedCustomer, discountCode })); } catch { /* Server checkout recovery remains available. */ }
+  }, [isStaff, session?.user.id, posDraftOwner, cart, selectedLocation, selectedCustomer, discountCode]);
 
   const refresh = useCallback(async () => {
     const version=++refreshVersion.current;
@@ -260,16 +282,14 @@ export default function OperationsWorkspace() {
     finally { mutationInProgress.current = false; setBusy(false); }
   }
 
-  async function checkout() {
-    if (!selectedLocation) return setNotice("Choose a storefront first.");
-    const lines = Object.entries(cart).filter(([, quantity]) => quantity > 0).map(([item_id, quantity]) => ({ item_id, quantity }));
-    setBusy(true); setNotice("");
-    const { data, error } = await supabase.rpc("checkout_pos", { p_location_id: selectedLocation, p_customer_id: selectedCustomer || null, p_lines: lines, p_discount_code: discountCode || null });
-    setBusy(false);
-    if (error) return setNotice(error.message);
-    const receipt = await supabase.from("sales_orders").select("order_number,subtotal,discount_amount,tax_amount,total,created_at,sales_order_lines(quantity,unit_price,items(name))").eq("id",data.order_id).single();
-    setLastReceipt(receipt.data as Row | null);
-    setCart({}); setDiscountCode(""); setNotice(`Sale ${data.order_number} recorded for ${money(data.total)}.`); await refresh();
+  async function loadPaidPosReceipt(orderId: string) {
+    const receipt = await supabase.from("sales_orders").select("order_number,subtotal,discount_amount,tax_amount,total,created_at,sales_order_lines(item_id,quantity,unit_price,items(name))")
+      .eq("id", orderId).eq("payment_status", "paid").single();
+    if (receipt.error || !receipt.data) throw new Error("Payment was verified, but the receipt could not load. Check order history before taking another payment.");
+    setLastReceipt(receipt.data as Row);
+    if (cartMatchesOrder(cart, receipt.data.sales_order_lines)) { setCart({}); setDiscountCode(""); }
+    setNotice(`Stripe test payment verified. Sale ${receipt.data.order_number} recorded for ${money(receipt.data.total)}.`);
+    await refresh();
   }
 
   async function scanBarcode(value: string) {
@@ -487,7 +507,7 @@ export default function OperationsWorkspace() {
           {focusRecord && <div className="focused-record"><span>Showing the selected task record</span><button className="link-button" onClick={()=>setFocusRecord(null)}>Show all records</button></div>}
           {!["overview","reports","barcodes","employees","system"].includes(module) && <div className="workspace-tools"><input aria-label="Search current workspace" value={search} onChange={(e)=>setSearch(e.target.value)} placeholder={module==="orders"?"Search by order number, SKU, or location":"Search items, orders, locations, or barcodes"}/><button className="secondary" onClick={()=>void refresh()}>Refresh data</button></div>}
           {module === "overview" && <OperationsOverview orders={orders as unknown as EmployeeOrder[]} workOrders={workOrders as unknown as PlanWork[]} tasks={tasks} snapshot={supplySnapshot} error={supplyError} onNavigate={goTo} onOpenOrder={openOrderJourney} onPlanAction={reviewSupplyAction} onRefresh={() => void refresh()} updatedAt={workspaceUpdatedAt} refreshing={refreshing}/>}
-          {module === "pos" && <div className="split-grid"><section className="panel"><div className="panel-heading"><div><h2>New sale</h2><p>Scan a printed barcode or add products by name.</p></div></div><label>Storefront<select value={selectedLocation} onChange={(e) => setSelectedLocation(e.target.value)}>{locations.filter((row) => row.location_type === "storefront").map((row) => <option key={row.id} value={row.id}>{row.name} · {(row.tax_rate*100).toFixed(2)}% tax</option>)}</select></label><label>Scan barcode<input value={barcode} onChange={(e) => setBarcode(e.target.value)} onKeyDown={(e) => { if(e.key==="Enter"){e.preventDefault();void scanBarcode(barcode).catch(()=>{});} }} placeholder="Scan or enter barcode, then press Enter" /></label><div className="workspace-tools"><BarcodeScanner onScan={scanBarcode} title="Scan to add to sale" buttonLabel="Scan with camera"/><select aria-label="Filter products by bike" value={posBikeFilter} onChange={(e)=>setPosBikeFilter(e.target.value)}><option value="">All bike types</option>{items.filter((item)=>item.item_type==="bike").map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><div className="product-grid">{posItems.map((item) => <button className="product-card" key={item.id} onClick={() => setCart((current) => ({...current,[item.id]:(current[item.id]??0)+1}))}><span>{item.name}</span><strong>{money(item.sale_price)}</strong><small>{item.sku}</small></button>)}</div></section><section className="panel"><h2>Current cart</h2>{cartRows.length ? cartRows.map((item)=><div className="cart-row" key={item.id}><span>{item.name}<small>{money(item.sale_price)} each</small></span><div><button aria-label={`Remove one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:Math.max(0,(c[item.id]??0)-1)}))}>−</button><b>{cart[item.id]}</b><button aria-label={`Add one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:(c[item.id]??0)+1}))}>+</button></div></div>):<p className="muted">Add a bike to begin.</p>}<label>Customer<select value={selectedCustomer} onChange={(e)=>setSelectedCustomer(e.target.value)}><option value="">Guest sale</option>{customers.map((customer)=><option key={customer.id} value={customer.id}>{customer.name} · {customer.email}</option>)}</select></label><label>Discount code<input value={discountCode} onChange={(e)=>setDiscountCode(e.target.value.toUpperCase())} placeholder="WRIGHTISCOOL" /></label><div className="totals"><span>Subtotal</span><strong>{money(subtotal)}</strong><span>Discount</span><strong>−{money(discountPreview)}</strong><span>Tax · {((store?.tax_rate??0)*100).toFixed(2)}%</span><strong>{money((subtotal-discountPreview)*(store?.tax_rate??0))}</strong><span>Total</span><strong>{money(subtotal-discountPreview+(subtotal-discountPreview)*(store?.tax_rate??0))}</strong></div><button className="primary full" disabled={busy||!cartRows.length} onClick={()=>void runMutation(checkout)}>{busy?"Processing…":"Complete sale"}</button><p className="footnote">The {promoPercent}% code is first order only and is validated by the database at checkout.</p>{lastReceipt && <section className="pos-receipt"><h3>Receipt · Order {String(lastReceipt.order_number)}</h3><p>{String(lastReceipt.created_at)}</p>{((lastReceipt.sales_order_lines as Row[])??[]).map((line,index)=><p key={index}>{String((line.items as Row)?.name)} · {String(line.quantity)} × {money(line.unit_price)}</p>)}<div className="totals"><span>Subtotal</span><b>{money(lastReceipt.subtotal)}</b><span>Discount</span><b>−{money(lastReceipt.discount_amount)}</b><span>Tax</span><b>{money(lastReceipt.tax_amount)}</b><span>Paid</span><b>{money(lastReceipt.total)}</b></div></section>}</section></div>}
+          {module === "pos" && <div className="split-grid"><section className="panel"><div className="panel-heading"><div><h2>New sale</h2><p>Scan a printed barcode or add products by name.</p></div></div><label>Storefront<select value={selectedLocation} onChange={(e) => setSelectedLocation(e.target.value)}>{locations.filter((row) => row.location_type === "storefront").map((row) => <option key={row.id} value={row.id}>{row.name} · {(row.tax_rate*100).toFixed(2)}% tax</option>)}</select></label><label>Scan barcode<input value={barcode} onChange={(e) => setBarcode(e.target.value)} onKeyDown={(e) => { if(e.key==="Enter"){e.preventDefault();void scanBarcode(barcode).catch(()=>{});} }} placeholder="Scan or enter barcode, then press Enter" /></label><div className="workspace-tools"><BarcodeScanner onScan={scanBarcode} title="Scan to add to sale" buttonLabel="Scan with camera"/><select aria-label="Filter products by bike" value={posBikeFilter} onChange={(e)=>setPosBikeFilter(e.target.value)}><option value="">All bike types</option>{items.filter((item)=>item.item_type==="bike").map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><div className="product-grid">{posItems.map((item) => <button className="product-card" key={item.id} onClick={() => setCart((current) => ({...current,[item.id]:(current[item.id]??0)+1}))}><span>{item.name}</span><strong>{money(item.sale_price)}</strong><small>{item.sku}</small></button>)}</div></section><section className="panel"><h2>Current cart</h2>{cartRows.length ? cartRows.map((item)=><div className="cart-row" key={item.id}><span>{item.name}<small>{money(item.sale_price)} each</small></span><div><button aria-label={`Remove one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:Math.max(0,(c[item.id]??0)-1)}))}>−</button><b>{cart[item.id]}</b><button aria-label={`Add one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:(c[item.id]??0)+1}))}>+</button></div></div>):<p className="muted">Add a bike to begin.</p>}<label>Customer<select value={selectedCustomer} onChange={(e)=>setSelectedCustomer(e.target.value)}><option value="">Guest sale</option>{customers.map((customer)=><option key={customer.id} value={customer.id}>{customer.name} · {customer.email}</option>)}</select></label><label>Discount code<input value={discountCode} onChange={(e)=>setDiscountCode(e.target.value.toUpperCase())} placeholder="WRIGHTISCOOL" /></label><div className="totals"><span>Subtotal</span><strong>{money(subtotal)}</strong><span>Discount</span><strong>−{money(discountPreview)}</strong><span>Tax · {((store?.tax_rate??0)*100).toFixed(2)}%</span><strong>{money((subtotal-discountPreview)*(store?.tax_rate??0))}</strong><span>Total</span><strong>{money(subtotal-discountPreview+(subtotal-discountPreview)*(store?.tax_rate??0))}</strong></div><PosPayment supabase={supabase} employeeId={session.user.id} locationId={selectedLocation} customerId={selectedCustomer} lines={Object.entries(cart).filter(([,quantity])=>quantity>0).map(([item_id,quantity])=>({item_id,quantity}))} discountCode={discountCode} onPaid={loadPaidPosReceipt}/><p className="footnote">The {promoPercent}% code is first order only and is validated by the database at checkout.</p>{lastReceipt && <section className="pos-receipt"><h3>Receipt · Order {String(lastReceipt.order_number)}</h3><p>{String(lastReceipt.created_at)}</p>{((lastReceipt.sales_order_lines as Row[])??[]).map((line,index)=><p key={index}>{String((line.items as Row)?.name)} · {String(line.quantity)} × {money(line.unit_price)}</p>)}<div className="totals"><span>Subtotal</span><b>{money(lastReceipt.subtotal)}</b><span>Discount</span><b>−{money(lastReceipt.discount_amount)}</b><span>Tax</span><b>{money(lastReceipt.tax_amount)}</b><span>Paid</span><b>{money(lastReceipt.total)}</b></div></section>}</section></div>}
           {module === "inventory" && <>
             <section className="panel"><div className="panel-heading"><div><h2>Inventory by item</h2><p>Select an item to view its location balances, make a confirmed manual adjustment, and review complete inventory activity.</p></div><button className="secondary" onClick={refresh}>Refresh</button></div><InventoryByItem rows={inventory.filter(matches)} movements={inventoryMovements} locations={locations} employees={employeeProfiles} busy={busy} onManualAdjust={(itemId,locationId,delta)=>runMutation(()=>manuallyAdjustStock(itemId,locationId,delta))}/></section>
             <div className="split-grid">
