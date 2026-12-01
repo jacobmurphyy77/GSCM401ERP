@@ -934,3 +934,17 @@ test('sales orders start with payment, expose SKU receipts, email paid receipts,
   expect(workflow.mutations).toEqual(['send-order-receipt']);
   expect(unexpected).toEqual([]);
 });
+
+test('employee supply-chain lab imports a stock snapshot and simulates without posting ERP work', async ({page}) => {
+  const workflow:WorkflowState={tables:structuredClone(data),mutations:[]}, before=structuredClone(data);
+  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
+  const unexpected=await employee(page,undefined,workflow);
+  await page.getByRole('navigation',{name:'ERP modules'}).getByRole('button',{name:'Supply-chain lab',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Supply chain. In motion.'})).toBeVisible();
+  await page.getByRole('button',{name:'Use ERP stock snapshot',exact:true}).click();
+  await expect(page.getByRole('status',{name:'Simulation update'})).toContainText('ERP snapshot copied');
+  await page.getByRole('button',{name:'+7 days',exact:true}).click();
+  await page.getByRole('tab',{name:'Finance',exact:true}).click();
+  await expect(page.getByText('Ledgers balanced',{exact:true})).toBeVisible();
+  expect(workflow.mutations).toEqual([]);expect(workflow.tables).toEqual(before);expect(unexpected).toEqual([]);expect(errors).toEqual([]);
+});

@@ -81,3 +81,7 @@ Every headline number in Reports (and every Profit & Loss line) opens a "Behind 
 The Financial overview also has a comparative income statement (this period against the prior period of the same length, with % change) that can be printed or saved as PDF and downloaded as CSV, and a Key ratios panel — gross margin, GMROI, annual inventory turnover, days of inventory, sell-through, return rate, supplier on-time rate and days payable — each compared with the prior period and clickable to its formula and records.
 
 The complete upgrade in [the current release guide](docs/ERP-RELEASE.md) includes `supabase/migrations/202611300009_supplier_history_and_cost_trail.sql`. It adds eight closed, settled historical purchase orders per supplier (demo history, like the generated sales; it does not change stock, costs or financial entries) and lets staff read stock movements for the cost trail. Running it again does nothing.
+
+### Supply-chain lab experiment
+
+Open `/supply-chain/` for an interactive, isolated supply-chain simulator, or use **Employee workspace → Supply-chain lab** to start from an explicit copy of available ERP stock, BOM and open supplier orders. Adjust policies, inject disruptions, inspect customer journeys and reconciled finances, compare runs, and export the evidence. Simulation changes never post back to ERP transactions. See [the lab guide](docs/SUPPLY-CHAIN-LAB.md) for model assumptions, daily sequencing, material netting, storage and validation.
