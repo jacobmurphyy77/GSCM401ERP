@@ -166,3 +166,27 @@ test("order-by dates are shown for active items with demand and never invented w
   const quiet = buildReports({ ...data, entries: [] }, filters, "2026-11-01");
   assert.equal(quiet.stock.every((row) => row.daysOfSupply === null), true);
 });
+
+test("income statement lines and decision ratios reconcile with the stored figures", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  const round = (value) => Math.round(value * 100) / 100;
+  // Gross sales less returns is net revenue; product gross profit adds back to company gross profit.
+  assert.equal(round(report.grossSales - report.returnsAmount), report.revenue);
+  assert.equal(round(report.productProfit.reduce((sum, row) => sum + row.grossProfit, 0)), report.grossProfit);
+  const r = report.ratios;
+  assert.equal(r.grossMargin, report.margin);
+  assert.ok(Math.abs(r.gmroi - report.grossProfit * 365 / report.periodDays / report.inventoryValue) < 1e-9);
+  assert.ok(Math.abs(r.annualTurnover - report.annualizedTurnover) < 1e-9);
+  assert.ok(Math.abs(r.daysOfInventory - report.periodDays / report.turnover) < 1e-9);
+  assert.equal(r.returnRate, report.returnsAmount / report.grossSales);
+  assert.equal(r.sellThrough, r.unitsSold / (r.unitsSold + r.onHandTotal));
+  const received = report.supplierScores.flatMap((row) => row.purchases).filter((row) => row.receivedAt);
+  assert.equal(r.receivedPurchases, received.length);
+  assert.equal(r.supplierOnTime, received.filter((row) => row.daysLate <= 0).length / received.length);
+  assert.equal(r.owedTotal, round(report.supplierScores.reduce((sum, row) => sum + row.owed, 0)));
+});
+
+test("ratios stay empty rather than invented when there is nothing to divide by", () => {
+  const empty = buildReports({ ...data, entries: [], purchaseOrders: [], stock: [] }, filters, "2026-11-01");
+  for (const key of ["grossMargin", "gmroi", "annualTurnover", "daysOfInventory", "returnRate", "supplierOnTime", "daysPayable"]) assert.equal(empty.ratios[key], null, key);
+});

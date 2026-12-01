@@ -167,6 +167,7 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
     let ordered = 0, received = 0, owed = 0, overdue = 0, paid = 0;
     const dueDates: string[] = [];
     const purchaseRows: ReportPurchaseRow[] = [];
+    let purchased = 0;
     for (const po of purchases) {
       const lines = po.purchase_order_lines.filter((line) => !filters.itemId || line.item_id === filters.itemId);
       ordered += lines.reduce((sum, line) => sum + reportNumber(line.quantity_ordered), 0);
@@ -180,7 +181,7 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
       // Historical closed POs without a payment register are already settled.
       // Once a PO has payment rows its actual recorded amounts determine balance.
       const balance = po.status === "closed" && !payments.length ? 0 : Math.max(0, reportNumber(po.amount) - paidAmount) * fraction;
-      owed += balance;
+      owed += balance; purchased += reportNumber(po.amount) * fraction;
       const due = po.due_at ?? new Date(Date.parse(po.ordered_at) + reportNumber(supplier.payment_terms_days) * dayMs).toISOString().slice(0, 10);
       if (balance > 0) { dueDates.push(due); if (due < today) overdue += balance; }
       const actual = po.received_at ? Math.round((Date.parse(po.received_at) - Date.parse(po.ordered_at)) / dayMs) : null;
@@ -191,9 +192,40 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
     const onTimeRate = receipts.length ? onTime / receipts.length : null;
     const fillRate = ordered ? received / ordered : null;
     const score = onTimeRate === null || fillRate === null ? null : Math.round((onTimeRate * .6 + Math.min(fillRate, 1) * .4) * 100);
-    return { ...supplier, orders: purchases.length, completedOrders: receipts.length, onTimeRate, actualLeadDays: receipts.length ? actualLead / receipts.length : null, fillRate, paid: round(paid), owed: round(owed), overdue: round(overdue), nextDue: dueDates.sort()[0] ?? null, score, rating: score === null ? "No history" : score >= 90 ? "Keep" : score >= 70 ? "Watch" : "Review", purchases: purchaseRows.sort((a, b) => b.orderedAt.localeCompare(a.orderedAt)) };
+    return { ...supplier, orders: purchases.length, completedOrders: receipts.length, onTimeRate, actualLeadDays: receipts.length ? actualLead / receipts.length : null, fillRate, paid: round(paid), owed: round(owed), overdue: round(overdue), nextDue: dueDates.sort()[0] ?? null, score, rating: score === null ? "No history" : score >= 90 ? "Keep" : score >= 70 ? "Watch" : "Review", purchases: purchaseRows.sort((a, b) => b.orderedAt.localeCompare(a.orderedAt)), purchased: round(purchased) };
   });
-  return { revenue: round(revenue), cogs: round(cogs), expenses: round(expenses), grossProfit: round(revenue - cogs), operatingResult: round(revenue - cogs - expenses), margin: revenue ? (revenue - cogs) / revenue : null, orderCount: bookedOrders.size, products: [...productMap.values()].map((row) => ({ ...row, revenue: round(row.revenue) })).sort((a, b) => b.revenue - a.revenue), trend: [...trend.values()].sort((a, b) => a.date.localeCompare(b.date)).map((row) => ({ ...row, revenue: round(row.revenue), cogs: round(row.cogs) })), stock, inventoryValue: round(inventoryValue), lowStock: stock.filter((row) => row.low), onHand: stock.reduce((sum, row) => sum + reportNumber(row.on_hand), 0), reserved: stock.reduce((sum, row) => sum + reportNumber(row.reserved), 0), available: stock.reduce((sum, row) => sum + reportNumber(row.available), 0), turnover: inventoryValue ? cogs / inventoryValue : null, annualizedTurnover: inventoryValue ? cogs / inventoryValue * 365 / reportPeriodDays(filters) : null, periodDays: reportPeriodDays(filters), locationValues,
+  // Decision ratios: every input is a figure already shown elsewhere in the reports.
+  const periodDays = reportPeriodDays(filters);
+  const revenueRows = ledger.filter((row) => row.account === "Revenue");
+  const grossSales = round(revenueRows.reduce((sum, row) => sum + (row.amount > 0 ? row.amount : 0), 0));
+  const returnsAmount = round(revenueRows.reduce((sum, row) => sum + (row.amount < 0 ? -row.amount : 0), 0));
+  const productProfit = [...productMap.values()].map((row) => {
+    const itemCost = round(itemCogs.get(row.id) ?? 0);
+    const value = round(stock.filter((bin) => bin.item_id === row.id).reduce((sum, bin) => sum + bin.inventoryValue, 0));
+    const onHandUnits = stock.filter((bin) => bin.item_id === row.id).reduce((sum, bin) => sum + reportNumber(bin.on_hand), 0);
+    const profit = round(row.revenue - itemCost);
+    return { id: row.id, name: row.name, sku: row.sku, units: row.units, revenue: round(row.revenue), cogs: itemCost, grossProfit: profit, margin: row.revenue ? profit / row.revenue : null, value, onHand: onHandUnits,
+      gmroi: value ? profit * 365 / periodDays / value : null, sellThrough: row.units + onHandUnits > 0 ? row.units / (row.units + onHandUnits) : null };
+  }).sort((a, b) => b.grossProfit - a.grossProfit);
+  const unitsSold = [...productMap.values()].reduce((sum, row) => sum + row.units, 0);
+  const onHandTotal = stock.reduce((sum, row) => sum + reportNumber(row.on_hand), 0);
+  const allPurchases = supplierScores.flatMap((row) => row.purchases);
+  const receivedPurchases = allPurchases.filter((row) => row.receivedAt);
+  const purchasedTotal = round(supplierScores.reduce((sum, row) => sum + row.purchased, 0));
+  const owedTotal = round(supplierScores.reduce((sum, row) => sum + row.owed, 0));
+  const turnoverValue = inventoryValue ? cogs / inventoryValue : null;
+  const ratios = {
+    grossMargin: revenue ? (revenue - cogs) / revenue : null,
+    gmroi: inventoryValue ? (revenue - cogs) * 365 / periodDays / inventoryValue : null,
+    annualTurnover: turnoverValue === null ? null : turnoverValue * 365 / periodDays,
+    daysOfInventory: turnoverValue ? periodDays / turnoverValue : null,
+    sellThrough: unitsSold + onHandTotal > 0 ? unitsSold / (unitsSold + onHandTotal) : null,
+    returnRate: grossSales ? returnsAmount / grossSales : null,
+    supplierOnTime: receivedPurchases.length ? receivedPurchases.filter((row) => (row.daysLate ?? 0) <= 0).length / receivedPurchases.length : null,
+    daysPayable: purchasedTotal ? owedTotal / (purchasedTotal / periodDays) : null,
+    unitsSold, onHandTotal, receivedPurchases: receivedPurchases.length, onTimePurchases: receivedPurchases.filter((row) => (row.daysLate ?? 0) <= 0).length, purchasedTotal, owedTotal,
+  };
+  return { grossSales, returnsAmount, productProfit, ratios, revenue: round(revenue), cogs: round(cogs), expenses: round(expenses), grossProfit: round(revenue - cogs), operatingResult: round(revenue - cogs - expenses), margin: revenue ? (revenue - cogs) / revenue : null, orderCount: bookedOrders.size, products: [...productMap.values()].map((row) => ({ ...row, revenue: round(row.revenue) })).sort((a, b) => b.revenue - a.revenue), trend: [...trend.values()].sort((a, b) => a.date.localeCompare(b.date)).map((row) => ({ ...row, revenue: round(row.revenue), cogs: round(row.cogs) })), stock, inventoryValue: round(inventoryValue), lowStock: stock.filter((row) => row.low), onHand: stock.reduce((sum, row) => sum + reportNumber(row.on_hand), 0), reserved: stock.reduce((sum, row) => sum + reportNumber(row.reserved), 0), available: stock.reduce((sum, row) => sum + reportNumber(row.available), 0), turnover: inventoryValue ? cogs / inventoryValue : null, annualizedTurnover: inventoryValue ? cogs / inventoryValue * 365 / reportPeriodDays(filters) : null, periodDays: reportPeriodDays(filters), locationValues,
     ledger: ledger.sort((a, b) => b.date.localeCompare(a.date) || a.account.localeCompare(b.account)), bookedOrders: [...bookedOrderRows.values()].sort((a, b) => b.date.localeCompare(a.date) || b.orderNumber - a.orderNumber),
     itemTurnover: [...new Set([...itemCogs.keys(), ...stock.map((row) => row.item_id)])].map((itemId) => { const value = stock.filter((row) => row.item_id === itemId).reduce((sum, row) => sum + row.inventoryValue, 0); const itemCost = itemCogs.get(itemId) ?? 0; return { id: itemId, name: itemMap.get(itemId)?.name ?? "Historical product", sku: itemMap.get(itemId)?.sku ?? "—", cogs: round(itemCost), value: round(value), turnover: value ? itemCost / value : null }; }).filter((row) => row.cogs || row.value).sort((a, b) => b.cogs - a.cogs), production, supplierScores, unallocatedExpenses: round(unallocatedExpenses), companyScope };
 }
