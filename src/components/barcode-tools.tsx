@@ -5,6 +5,7 @@ import type { IScannerControls } from "@zxing/browser";
 import JsBarcode from "jsbarcode";
 import { BarcodeItem, barcodeLabelData, cameraErrorMessage, normalizeBarcode } from "@/src/lib/barcodes";
 import { Modal } from "./modal";
+import { PhoneScannerPair } from "./phone-scanner-pair";
 import "./barcode-tools.css";
 
 export type BarcodeScannerProps = {
@@ -13,10 +14,12 @@ export type BarcodeScannerProps = {
   buttonLabel?: string;
   disabled?: boolean;
   continuous?: boolean;
+  inline?: boolean;
+  allowPhone?: boolean;
 };
 
 /** A USB/manual scanner works without camera permission. Camera starts only after Start camera. */
-export function BarcodeScanner({ onScan, title = "Scan a product barcode", buttonLabel = "Scan barcode", disabled = false, continuous = false }: BarcodeScannerProps) {
+export function BarcodeScanner({ onScan, title = "Scan a product barcode", buttonLabel = "Scan barcode", disabled = false, continuous = false, inline = false, allowPhone = true }: BarcodeScannerProps) {
   const [open, setOpen] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -64,7 +67,8 @@ export function BarcodeScanner({ onScan, title = "Scan a product barcode", butto
 
   async function acceptScan(rawValue: string) {
     const scanned = normalizeBarcode(rawValue);
-    if (!scanned || reading.current) return;
+    if (!scanned || reading.current || disabled) return;
+    if (inline) stopCamera();
     if (lastScan.current.value === scanned && Date.now() - lastScan.current.at < 1800) return;
     reading.current = true; setSubmitting(true); setError("");
     setValue(scanned);
@@ -81,7 +85,7 @@ export function BarcodeScanner({ onScan, title = "Scan a product barcode", butto
   }
 
   async function startCamera() {
-    if (starting || cameraActive) return;
+    if (starting || cameraActive || disabled) return;
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setError("Camera scanning needs HTTPS and a browser with camera support. Use the barcode field or a USB scanner below."); return;
     }
@@ -110,9 +114,7 @@ export function BarcodeScanner({ onScan, title = "Scan a product barcode", butto
 
   function submit(event: FormEvent) { event.preventDefault(); void acceptScan(value); }
 
-  return <>
-    <button type="button" className="barcode-tool-button" disabled={disabled} onClick={() => { setOpen(true); setError(""); setStatus(""); }}>{buttonLabel}</button>
-    <Modal title={title} open={open} onClose={close}>
+  const scanner = (
       <div className="barcode-scanner">
         <p>Scan a printed label with your camera, use a USB scanner, or enter the barcode or SKU.</p>
         <div className={`barcode-camera${cameraActive ? " barcode-camera-active" : ""}`}>
@@ -121,18 +123,24 @@ export function BarcodeScanner({ onScan, title = "Scan a product barcode", butto
           {!cameraActive && <span>Camera is off</span>}
         </div>
         <div className="barcode-tool-actions">
-          {!cameraActive ? <button type="button" onClick={() => void startCamera()} disabled={starting || submitting}>Start camera</button> : <button type="button" onClick={stopCamera}>Stop camera</button>}
+          {!cameraActive ? <button type="button" onClick={() => void startCamera()} disabled={disabled || starting || submitting}>Start camera</button> : <button type="button" onClick={stopCamera}>Stop camera</button>}
           <small>Use good light and leave a little space around the barcode.</small>
         </div>
         <form onSubmit={submit} className="barcode-manual-form">
           <label htmlFor={inputId}>Printed barcode or SKU</label>
-          <div><input ref={input} id={inputId} value={value} onChange={(event) => setValue(event.target.value)} autoComplete="off" spellCheck={false} placeholder="Scan or type the label" required/><button type="submit" disabled={submitting || !normalizeBarcode(value)}>{submitting ? "Reading…" : "Use barcode"}</button></div>
+          <div><input ref={input} id={inputId} value={value} onChange={(event) => setValue(event.target.value)} autoComplete="off" spellCheck={false} placeholder="Scan or type the label" required/><button type="submit" disabled={disabled || submitting || !normalizeBarcode(value)}>{submitting ? "Reading…" : "Use barcode"}</button></div>
         </form>
         {status && <p className="barcode-tool-status" role="status">{status}</p>}
         {error && <p className="barcode-tool-error" role="alert">{error}</p>}
       </div>
-    </Modal>
+  );
+  if (inline) return scanner;
+  return <>
+    <button type="button" className="barcode-tool-button" disabled={disabled} onClick={() => { setOpen(true); setError(""); setStatus(""); }}>{buttonLabel}</button>
+    {allowPhone && <PhoneScannerPair onScan={onScan} title={title} disabled={disabled}/>}
+    <Modal title={title} open={open} onClose={close}>{scanner}</Modal>
   </>;
+
 }
 
 function BarcodeLabel({ item, inventoryOnly = false }: { item: BarcodeItem & { barcode: string }; inventoryOnly?: boolean }) {
