@@ -8,11 +8,12 @@ import { Brand } from "./brand";
 import { Icon } from "./icon";
 import { Modal } from "./modal";
 import { CustomerOrderTracking } from "./customer-order-tracking";
+import { AvailabilityOptions } from "./availability-options";
 import { CustomerOrder, dateText, statusText, StorefrontModel } from "./use-storefront";
 
 export function StoreDialogs({ shop }: { shop: StorefrontModel }) {
   const { totals, cartOpen, setCartOpen, cart, locations, selectedLocation, setSelectedLocation, store, cartMessage,
-    discountCode, setDiscountCode, appliedCode, discountPercent, busy, catalogError, authReady, session, authMode, setAuthMode,
+    discountCode, setDiscountCode, appliedCode, discountPercent, busy, authReady, session, authMode, setAuthMode,
     email, setEmail, password, setPassword, authError, authMessage, setAuthError, setAuthMessage, accountOpen, setAccountOpen,
     accountLoading, accountError, accountMessage, checkoutRecovery, orders, role, detail, setDetail, changeQuantity, availability, openAuth } = shop;
 
@@ -23,15 +24,16 @@ export function StoreDialogs({ shop }: { shop: StorefrontModel }) {
         <div className="retail-cart-items">{totals.rows.map((item) => <div className="retail-cart-item" key={item.id}>
           <Image src={assetPath(productPresentation(item).image)} alt="" width={160} height={110} unoptimized/>
           <div><h3>{item.name}</h3><p>{money(item.sale_price)}</p>{compatibleBikeName(item, shop.items) && <p className="cart-part-fit">Fits {compatibleBikeName(item, shop.items)}</p>}<div className="quantity-stepper"><button aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(item.id, cart[item.id] - 1)}>−</button><span>{cart[item.id]}</span><button aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, cart[item.id] + 1)}>+</button></div></div>
-          <button className="icon-button remove-item" aria-label={`Remove ${item.name} from bag`} onClick={() => changeQuantity(item.id, 0)}><Icon name="close" size={16}/></button><small>{availability(item)}</small>
+          <button className="icon-button remove-item" aria-label={`Remove ${item.name} from bag`} onClick={() => changeQuantity(item.id, 0)}><Icon name="close" size={16}/></button><small>{availability(item,cart[item.id])}</small>
         </div>)}</div>
+        <AvailabilityOptions shop={shop} lines={totals.rows.map(item=>({item,quantity:cart[item.id]}))} bag/>
         <label className="store-field">Pickup store<select value={selectedLocation} onChange={(event) => setSelectedLocation(event.target.value)}>{locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
         <form className="discount-form" onSubmit={shop.applyDiscount}><label className="sr-only" htmlFor="store-discount">Discount code</label><input id="store-discount" value={discountCode} onChange={(event) => setDiscountCode(event.target.value.toUpperCase())} placeholder="Discount code"/><button type="submit">Apply</button></form>
         {appliedCode && discountPercent > 0 && <p className="applied-discount"><Icon name="check" size={15}/>{appliedCode} applied · {discountPercent}% off</p>}
         <dl className="retail-cart-totals"><div><dt>Subtotal</dt><dd>{money(totals.subtotal)}</dd></div>{totals.discount > 0 && <div className="discount-total"><dt>Discount</dt><dd>−{money(totals.discount)}</dd></div>}<div><dt>Sales tax · {(Number(store?.tax_rate ?? 0) * 100).toFixed(2)}%</dt><dd>{money(totals.tax)}</dd></div><div className="grand-total"><dt>Total</dt><dd>{money(totals.total)}</dd></div></dl>
         {cartMessage && <p className="store-message" role="status">{cartMessage}</p>}
         {checkoutRecovery && <button className="store-button order-action-secondary" disabled={busy} onClick={shop.showUnfinishedOrders}>View unfinished orders <Icon name="arrow" size={16}/></button>}
-        <button className="store-button checkout-button" disabled={busy || catalogError || !authReady} onClick={() => void shop.checkout()}>{busy ? "Opening secure payment…" : session ? "Continue to secure payment" : "Sign in to checkout"}<Icon name="arrow"/></button>
+        <button className="store-button checkout-button" disabled={busy || shop.checkoutBlocked || !authReady} onClick={() => void shop.checkout()}>{busy ? "Opening secure payment…" : session ? "Continue to secure payment" : "Sign in to checkout"}<Icon name="arrow"/></button>
         <p className="cart-fineprint"><strong>Stripe sandbox demo.</strong> No real charges. Use test card 4242 4242 4242 4242, any future expiry, and any three-digit CVC.</p>
         <p className="cart-fineprint">Your total is validated at checkout. Backordered items display an estimated availability date in your order.</p>
       </>}
@@ -97,7 +99,8 @@ function ProductDetails({ shop }: { shop: StorefrontModel }) {
       <p className="product-availability" aria-live="polite">{needsFit ? "Select your bike to check its price and pickup availability." : <><i/>{shop.availability(detail)}</>}</p>
       {detail.item_type === "component" && !detail.compatible_bike_id && !variants.length && <p className="parts-fit-help">General component. Specific bike compatibility has not been recorded; confirm fit with the store.</p>}
       <label className="store-field">Pickup store<select value={shop.selectedLocation} onChange={(event) => shop.setSelectedLocation(event.target.value)}>{shop.locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
-      <button className="store-button" disabled={Number(detail.sale_price) <= 0 || needsFit || shop.catalogError || !shop.store} onClick={() => { shop.addToCart(detail); shop.setDetail(null); shop.setCartOpen(true); }}>{needsFit ? "Choose bike fit first" : "Add to bag"}<Icon name="bag"/></button>
+      {!needsFit&&<AvailabilityOptions shop={shop} lines={[{item:detail,quantity:1}]}/>}
+      <button className="store-button" disabled={Number(detail.sale_price) <= 0 || needsFit || shop.catalogError || !shop.store} onClick={() => { shop.addToCart(detail); shop.setDetail(null); shop.setCartOpen(true); }}>{needsFit ? "Choose bike fit first" : shop.stockFor(detail)===0 ? "Add as backorder" : shop.stockFor(detail)===null ? "Save to bag" : "Add to bag"}<Icon name="bag"/></button>
       <small className="cart-fineprint">Product imagery is illustrative. Sales tax is calculated for the selected pickup store.</small>
     </div>{!needsFit && <BuildConnections shop={shop}/>}
   </div>;

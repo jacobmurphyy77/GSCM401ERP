@@ -41,6 +41,20 @@ export function retailStockLocation(item: CatalogItem, pickup: PickupLocation | 
   return locations.find((location) => location.city === pickup.city && location.location_type === "warehouse")?.id ?? null;
 }
 
+export function pickupStock(item: CatalogItem, pickup: PickupLocation | undefined, locations: PickupLocation[], stock: Stock[]) {
+  const source = retailStockLocation(item, pickup, locations);
+  if (!source || !stock.some(row => row.item_id === item.id && row.location_id === source)) return null;
+  return availableStock(stock, item.id, source);
+}
+
+export function pickupLocationsFor(lines: { item: CatalogItem; quantity: number }[], locations: PickupLocation[], stock: Stock[]) {
+  if (!lines.length || lines.some(line => !Number.isSafeInteger(line.quantity) || line.quantity <= 0)) return [];
+  return locations.filter(location => location.location_type === "storefront" && lines.every(line => {
+    const available = pickupStock(line.item, location, locations, stock);
+    return available !== null && available >= line.quantity;
+  }));
+}
+
 export function parseSavedCart(value: string | null): Cart {
   if (!value) return {};
   try {
