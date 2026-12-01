@@ -1,7 +1,12 @@
-import {readFile,readdir,mkdir,writeFile} from 'node:fs/promises';
+import {readFile,mkdir,writeFile} from 'node:fs/promises';
 const root=new URL('../',import.meta.url),directory=new URL('supabase/migrations/',root);
-const names=(await readdir(directory)).filter(name=>/^2026\d{4}00(?:0[4-9]|1[01])_.*\.sql$/.test(name)).sort();
-if(names.length!==8)throw new Error('The ERP release must contain migrations 004 through 011.');
+const names=[
+  '202611170004_bike_specific_components.sql','202611170005_operations_workflows.sql',
+  '202611170006_model_part_pricing.sql','202611170007_purchase_order_dispatch.sql',
+  '202611170008_connected_operations.sql','202611170009_inventory_receiving.sql',
+  '202611300009_supplier_history_and_cost_trail.sql','202612010010_pos_stripe_payments.sql',
+  '202612010011_erp_reconciliation.sql',
+];
 const sections=await Promise.all(names.map(async name=>{
   const source=await readFile(new URL(name,directory),'utf8');
   return `-- Source: supabase/migrations/${name}\n${source.replace(/^\s*(?:begin|commit);\s*$/gim,'')}`;

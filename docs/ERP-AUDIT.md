@@ -20,6 +20,7 @@ The audit uses isolated PostgreSQL-compatible fixtures, the actual database func
 | MRP timing | Cumulative differences could purchase an earlier shortage again: `[10, 0, 10]` instead of `[10, 0, 2]`. | Weekly projected balances carry scheduled and planned receipts forward, including weeks with no demand. |
 | MRP scope | Direct part backorders and demand dated before the current week could disappear. | Both remain in the plan; backlog is placed in the current week. |
 | Return reporting | A part returned into a warehouse escaped the original storefront's refund total. | Financial reversals follow the original sale's storefront; inventory follows its actual physical return destination. |
+| Report drilldowns | Product filters could display full journal debits/credits beside an allocated total; repeated fractional shares could lose cents between views. | Each posting is allocated in whole cents before filtering, so product totals and their displayed records reconcile. Clearing a comparison date shows validation without crashing. |
 | EOQ/location demand | Company-wide demand was reused for every city, giving a bin different demand/EOQ in company versus location views. | Demand is calculated per stocking location before display filters. |
 | Supplier performance | Future unreceived POs lowered a supplier's fill score before their delivery date. | Received and past-due orders determine fill performance; future commitments still appear in balances. |
 | Payables dates | A missing invoice due date was invented from the order date, disagreeing with receipt-based terms. | Overdue calculations require the stored due date. Historical closed POs without payment rows remain settled. |
@@ -29,7 +30,7 @@ The audit uses isolated PostgreSQL-compatible fixtures, the actual database func
 
 ## Coverage
 
-Local validation passed: 113 Node tests, 26 Playwright browser tests, lint, TypeScript checking and the GitHub Pages production export. The GitHub pull request reruns these checks against the committed release.
+Local validation passed: 120 Node tests, 26 Playwright browser tests, lint, TypeScript checking and the GitHub Pages production export. The GitHub pull request reruns these checks against the committed release. The release incorporates the reporting drilldowns, comparative statements and ratios merged into `main` during the audit.
 
 The Node suite covers sales/Stripe validation and ownership, barcode generation/lookup, inventory and location selection, returns/exchanges, supplier contacts/payments, purchase and receipt retries, BOM/component variants, production cost/yield, MRP/time-phased balances, EOQ, financial filters, customer tracking and employee account validation. The browser suite additionally exercises camera decoding from a rendered-label video, printed-label selection, mutation failures, supplier payment acknowledgement, purchase drafts, per-work-order output, payment redirects, customer/employee handoffs, reports, responsive layouts and password recovery.
 

@@ -65,3 +65,72 @@
 @media(max-width: 1100px) { .report-filter-panel { grid-template-columns: repeat(3, minmax(0, 1fr)); } .report-split { grid-template-columns: 1fr; } .report-heading { flex-direction: column; } }
 @media(max-width: 650px) { .report-filter-panel { grid-template-columns: 1fr 1fr; padding: 12px; gap: 10px; } .report-kpis { grid-template-columns: 1fr 1fr; gap: 10px; } .report-metric { padding: 15px; } .report-metric > strong { font-size: 23px; } .report-tabs button { font-size: 10px; padding: 11px 10px; } .report-location-bars > div { grid-template-columns: 110px 1fr 75px; gap: 10px; font-size: 9px; } .report-panel > header { padding: 17px; } .report-heading h2 { font-size: 27px; } .report-chart { min-height: 180px; } }
 @media print { .report-heading-actions, .report-filter-panel, .report-tabs { display: none !important; } .report-workspace { color: black; } .report-table-wrap { overflow: visible; } .report-panel, .report-metric { break-inside: avoid; } }
+
+/* Drill-down: every headline number opens the stored records and formula behind it. */
+.report-metric-button { display: block; width: 100%; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.report-metric-button:hover, .report-metric-button:focus-visible { border-color: #9fb6c7; box-shadow: 0 6px 18px rgba(52, 78, 99, .1); transform: translateY(-1px); outline: none; }
+.report-metric-link { display: block; margin-top: 10px; font-size: 9px; font-weight: 650; color: #557b97; opacity: .75; }
+.report-metric-button:hover .report-metric-link { opacity: 1; }
+.report-clickable-row { cursor: pointer; }
+.report-workspace .report-table-wrap tbody tr.report-clickable-row:hover td { background: #f4f8fb; }
+.report-dialog-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(28, 43, 56, .42); display: flex; align-items: flex-start; justify-content: center; padding: 5vh 20px; overflow-y: auto; }
+.report-dialog { width: min(1180px, 100%); background: #fff; border-radius: 12px; box-shadow: 0 24px 60px rgba(20, 35, 48, .28); overflow: hidden; }
+.report-dialog > header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px 24px 12px; border-bottom: 1px solid #edf2f5; }
+.report-dialog > header h3 { margin: 0; font-size: 20px; letter-spacing: -.03em; color: #263846; }
+.report-dialog > header button { border: 1px solid #d6e0e7; background: #fff; border-radius: 6px; width: 34px; height: 34px; cursor: pointer; color: #455f73; }
+.report-formula { padding: 16px 24px; background: #f8fafb; border-bottom: 1px solid #edf2f5; font-size: 12px; line-height: 1.75; color: #4b6375; }
+.report-formula p { margin: 0 0 6px; }
+.report-formula p:last-child { margin-bottom: 0; }
+.report-formula strong { color: #263846; }
+.report-formula-math { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; background: #fff; border: 1px solid #dfe7ed; border-radius: 4px; padding: 1px 6px; color: #2f4b60; }
+.report-dialog-links { display: flex; gap: 8px; flex-wrap: wrap; }
+.report-dialog-links button, .report-dialog-tools button { border: 1px solid #d6e0e7; background: #fff; border-radius: 6px; padding: 7px 11px; color: #355a77; font-size: 11px; cursor: pointer; }
+.report-dialog-tools { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #edf2f5; font-size: 11px; color: #6b7e8c; }
+.report-dialog-tools input { flex: 1; max-width: 340px; border: 1px solid #d7e0e6; border-radius: 6px; padding: 8px 10px; }
+.report-dialog-tools button { margin-left: auto; }
+.report-dialog-table { max-height: 60vh; overflow: auto; }
+.report-workspace .report-dialog-table thead th { position: sticky; top: 0; z-index: 1; }
+.report-workspace .report-dialog-table tfoot td { position: sticky; bottom: 0; background: #f3f7fa; font-weight: 700; color: #263846; border-top: 1px solid #d6e0e7; }
+.report-dialog > .report-empty { margin: 20px 24px; }
+.report-statement > div.report-clickable-row:hover { background: #f4f8fb; }
+
+/* Comparative income statement and key ratios */
+.report-statement-tools { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px 0; }
+.report-statement-tools button { border: 1px solid #d6e0e7; background: #fff; border-radius: 6px; padding: 7px 11px; color: #355a77; font-size: 11px; font-weight: 600; cursor: pointer; }
+.report-statement-tools button:hover { border-color: #9fb6c7; background: #f4f8fb; }
+.report-workspace .report-income-table td:not(:first-child), .report-workspace .report-income-table th:not(:first-child) { text-align: right; white-space: nowrap; }
+.report-workspace .report-income-table tr.indent td:first-child { padding-left: 28px; color: #5b7182; }
+.report-workspace .report-income-table tr.subtotal td { font-weight: 700; color: #263846; border-top: 1px solid #d6e0e7; }
+.report-workspace .report-income-table tr.total td { font-weight: 800; color: #1f3443; border-top: 2px solid #9fb6c7; background: #f4f8fb; }
+.report-ratio-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 16px 18px 18px; }
+.report-ratio { text-align: left; border: 1px solid #e1e8ed; background: #fff; border-radius: 8px; padding: 13px 14px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; transition: border-color .15s, box-shadow .15s; }
+.report-ratio:hover, .report-ratio:focus-visible { border-color: #9fb6c7; box-shadow: 0 6px 18px rgba(52, 78, 99, .1); outline: none; }
+.report-ratio-name { font-size: 10px; font-weight: 700; color: #557b97; text-transform: uppercase; letter-spacing: .06em; }
+.report-ratio strong { font-size: 22px; letter-spacing: -.03em; color: #263846; }
+.report-ratio small { font-size: 10px; line-height: 1.45; color: #6b7e8c; }
+.report-ratio-prior { margin-top: auto; padding-top: 6px; font-size: 10px; color: #7b8d99; border-top: 1px solid #eef2f5; }
+.report-ratio-prior.better { color: #2f7a4f; }
+.report-ratio-prior.worse { color: #b0513b; }
+@media (max-width: 900px) { .report-ratio-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Printable income statement: only this sheet prints while the statement is being printed. */
+.report-print-statement { display: none; }
+@media print {
+  body.print-income-statement > *:not(.report-print-statement) { display: none !important; }
+  body.print-income-statement { background: #fff !important; }
+  body.print-income-statement .report-print-statement { display: block; font-family: Georgia, "Times New Roman", serif; color: #111; padding: 0; }
+  .report-print-statement header { display: flex; justify-content: space-between; gap: 24px; border-bottom: 2px solid #111; padding-bottom: 12px; margin-bottom: 18px; }
+  .report-print-statement header strong { display: block; font-family: Helvetica, Arial, sans-serif; letter-spacing: .12em; font-size: 13pt; }
+  .report-print-statement header span { font-size: 9pt; color: #555; }
+  .report-print-statement header h1 { margin: 0 0 4px; font-size: 16pt; text-align: right; }
+  .report-print-statement header p { margin: 0; font-size: 9.5pt; text-align: right; color: #333; }
+  .report-print-statement table { width: 100%; border-collapse: collapse; font-size: 11pt; }
+  .report-print-statement th { font-size: 9pt; text-align: right; border-bottom: 1px solid #111; padding: 6px 8px; }
+  .report-print-statement td { padding: 6px 8px; text-align: right; }
+  .report-print-statement td:first-child { text-align: left; }
+  .report-print-statement tr.indent td:first-child { padding-left: 24px; }
+  .report-print-statement tr.subtotal td { font-weight: 700; border-top: 1px solid #111; }
+  .report-print-statement tr.total td { font-weight: 700; border-top: 1px solid #111; border-bottom: 3px double #111; }
+  .report-print-statement footer { margin-top: 24px; font-size: 8.5pt; color: #444; }
+  @page { margin: 18mm; }
+}

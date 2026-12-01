@@ -14,9 +14,9 @@ Turn off **Verify JWT with legacy secret** for this function. Its handler valida
 
 Open Supabase SQL Editor, start a new query, and paste the entire [complete ERP upgrade](../supabase/rollout/20261201_erp_upgrade.sql). Run it and wait for **ERP release ready**.
 
-The upgrade requires the already working foundation, retail-parts and Stripe setup, migrations 001–003. It includes the additive upgrades 004–011 together, so earlier pending operations updates are covered. It commits as one transaction and can be reapplied. Do not reset the project or run the foundation seed again.
+The upgrade requires the already working foundation, retail-parts and Stripe setup, migrations 001–003. It includes the additive upgrades 004–011 together, including both receiving and supplier-history migrations numbered 009, so earlier pending operations updates are covered. It commits as one transaction and can be reapplied. Do not reset the project or run the foundation seed again.
 
-Existing products, retail prices, stock quantities and customer records are preserved. The upgrade corrects identifiable generated demo sales that were closed but left unpaid, adds missing all-scrap production losses, and adds the payment, receipt, purchasing and planning functions. It does not rewrite historical real-sale costs that were never recorded accurately. New fulfillment uses actual inventory cost and posts the difference from the provisional cost.
+Existing products, retail prices, stock quantities and customer records are preserved. The merged supplier-history update adds its generated closed purchase history once, without changing stock or financial entries. The upgrade corrects identifiable generated demo sales that were closed but left unpaid, adds missing all-scrap production losses, and adds the payment, receipt, purchasing and planning functions. It does not rewrite historical real-sale costs that were never recorded accurately. New fulfillment uses actual inventory cost and posts the difference from the provisional cost.
 
 The old immediate POS browser RPC is disabled when this SQL commits. Publish the matching frontend next; an older employee page may show a POS error during that brief deployment window.
 

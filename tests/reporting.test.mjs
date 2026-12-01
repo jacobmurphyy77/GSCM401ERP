@@ -26,6 +26,7 @@ test('unreceived purchase commitments do not invent an overdue invoice date',()=
   current.purchaseOrders=[{...current.purchaseOrders[1],status:'sent',due_at:null}];
   const score=buildReports(current,filters,'2027-01-01').supplierScores.find(row=>row.id==='s2');
   assert.equal(score.owed,100);assert.equal(score.overdue,0);assert.equal(score.nextDue,null);
+  assert.equal(score.purchases[0].dueAt,null);
 });
 test('a future undelivered PO does not lower a supplier performance score',()=>{
   const current=structuredClone(data),before=buildReports(current,filters,'2026-11-01').supplierScores.find(row=>row.id==='s2');
@@ -173,4 +174,88 @@ test("weekly buckets are calendar-Monday based and CSV exports preserve values w
   assert.equal(reportPeriodKey("2026-10-12", "week"), "2026-10-12");
   const csv = reportsCsv(["Name", "Amount"], [["=HYPERLINK(\"x\")", -12], ["Wheel, 700c", 10]]);
   assert.ok(csv.includes("'=HYPERLINK")); assert.ok(csv.includes('"-12"')); assert.ok(csv.includes('"Wheel, 700c"'));
+});
+
+test("drill-down records add back to every headline number", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  const total = (rows) => Math.round(rows.reduce((sum, row) => sum + row.amount, 0) * 100) / 100;
+  assert.equal(total(report.ledger.filter((row) => row.account === "Revenue")), report.revenue);
+  assert.equal(total(report.ledger.filter((row) => row.account === "Cost of Goods Sold")), report.cogs);
+  assert.equal(total(report.ledger.filter((row) => row.account.includes("Expense"))), report.expenses);
+  assert.equal(report.bookedOrders.length, report.orderCount);
+  assert.equal(report.ledger.find((row) => row.id === "e3").reference, "Return · order #1");
+  // Item turnover splits period COGS by product; its parts add back to the company figure.
+  assert.equal(Math.round(report.itemTurnover.reduce((sum, row) => sum + row.cogs, 0) * 100) / 100, report.cogs);
+  assert.equal(report.itemTurnover.reduce((sum, row) => sum + row.value, 0), report.inventoryValue);
+  assert.ok(Math.abs(report.annualizedTurnover - report.turnover * 365 / 31) < 1e-9);
+});
+
+test("filtered drill-down debits and credits use the same allocation as the report", () => {
+  const report=buildReports(data,{...filters,itemId:'part'},'2026-11-01');
+  const total=account=>Math.round(report.ledger.filter(row=>row.account===account).reduce((sum,row)=>sum+(account==='Revenue'?row.credit-row.debit:row.debit-row.credit),0)*100)/100;
+  assert.equal(total('Revenue'),report.revenue);
+  assert.equal(total('Cost of Goods Sold'),report.cogs);
+});
+
+test("repeated fractional product allocations conserve the posting cents across filters", () => {
+  const current=structuredClone(data);
+  current.orders=[{...current.orders[0],sales_order_lines:['bike','part','wheel'].map(item_id=>({item_id,quantity:1,unit_price:1,unit_cost:1}))}];
+  current.returns=[];
+  current.entries=Array.from({length:8},(_,index)=>({...data.entries[0],id:`cent-${index}`,credit:1}));
+  const company=buildReports(current,filters,'2026-11-01');
+  assert.equal(company.products.reduce((sum,row)=>sum+Math.round(row.revenue*100),0),800);
+  let scopedCents=0;
+  for(const itemId of ['bike','part','wheel']){
+    const scoped=buildReports(current,{...filters,itemId},'2026-11-01');
+    const detailCents=scoped.ledger.reduce((sum,row)=>sum+Math.round(row.amount*100),0);
+    assert.equal(detailCents,Math.round(scoped.revenue*100));
+    assert.equal(scoped.products[0].revenue,scoped.revenue);
+    scopedCents+=Math.round(scoped.revenue*100);
+  }
+  assert.equal(scopedCents,Math.round(company.revenue*100));
+});
+
+test("supplier scorecards expose each purchase order behind actual versus quoted lead time", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  const b = report.supplierScores.find((row) => row.id === "s2");
+  const received = b.purchases.filter((row) => row.actualLeadDays !== null);
+  assert.equal(received.length, b.completedOrders);
+  assert.equal(received.reduce((sum, row) => sum + row.actualLeadDays, 0) / received.length, b.actualLeadDays);
+  assert.equal(b.purchases.find((row) => row.poNumber === 1).actualLeadDays, 6);
+  assert.equal(b.purchases.find((row) => row.poNumber === 1).daysLate, -1);
+  assert.equal(b.purchases.every((row) => row.quotedLeadDays === 7), true);
+});
+
+test("order-by dates are shown for active items with demand and never invented without demand", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  for (const row of report.stock.filter((entry) => entry.replenishmentEligible)) {
+    if (row.daysOfSupply !== null) assert.equal(row.orderBy, new Date(Date.parse("2026-11-01T00:00:00Z") + (row.daysOfSupply - row.leadTimeDays) * 86400000).toISOString().slice(0, 10));
+    else assert.equal(row.orderBy === null, !row.low);
+  }
+  const quiet = buildReports({ ...data, entries: [] }, filters, "2026-11-01");
+  assert.equal(quiet.stock.every((row) => row.daysOfSupply === null), true);
+});
+
+test("income statement lines and decision ratios reconcile with the stored figures", () => {
+  const report = buildReports(data, filters, "2026-11-01");
+  const round = (value) => Math.round(value * 100) / 100;
+  // Gross sales less returns is net revenue; product gross profit adds back to company gross profit.
+  assert.equal(round(report.grossSales - report.returnsAmount), report.revenue);
+  assert.equal(round(report.productProfit.reduce((sum, row) => sum + row.grossProfit, 0)), report.grossProfit);
+  const r = report.ratios;
+  assert.equal(r.grossMargin, report.margin);
+  assert.ok(Math.abs(r.gmroi - report.grossProfit * 365 / report.periodDays / report.inventoryValue) < 1e-9);
+  assert.ok(Math.abs(r.annualTurnover - report.annualizedTurnover) < 1e-9);
+  assert.ok(Math.abs(r.daysOfInventory - report.periodDays / report.turnover) < 1e-9);
+  assert.equal(r.returnRate, report.returnsAmount / report.grossSales);
+  assert.equal(r.sellThrough, r.unitsSold / (r.unitsSold + r.onHandTotal));
+  const received = report.supplierScores.flatMap((row) => row.purchases).filter((row) => row.receivedAt);
+  assert.equal(r.receivedPurchases, received.length);
+  assert.equal(r.supplierOnTime, received.filter((row) => row.daysLate <= 0).length / received.length);
+  assert.equal(r.owedTotal, round(report.supplierScores.reduce((sum, row) => sum + row.owed, 0)));
+});
+
+test("ratios stay empty rather than invented when there is nothing to divide by", () => {
+  const empty = buildReports({ ...data, entries: [], purchaseOrders: [], stock: [] }, filters, "2026-11-01");
+  for (const key of ["grossMargin", "gmroi", "annualTurnover", "daysOfInventory", "returnRate", "supplierOnTime", "daysPayable"]) assert.equal(empty.ratios[key], null, key);
 });
