@@ -16,6 +16,8 @@ Disable the platform's **Verify JWT with legacy secret** setting for this functi
 
 It reuses existing Supabase secrets `STRIPE_SECRET_KEY` and `APP_URL`; platform-provided Supabase keys remain server-side. `STRIPE_SECRET_KEY` must be a sandbox secret beginning `sk_test_`. No new keys should be pasted into chat or committed to GitHub. `APP_URL` must remain the existing HTTPS app root, including `/GSCM401ERP/` when hosted on GitHub Pages.
 
+Also deploy the new `exchange-balance-checkout` function from [its generated single-file copy](../supabase/dashboard-deploy/exchange-balance-checkout.ts) with **Verify JWT with legacy secret** disabled, and update the existing `stripe-webhook` function from [its generated copy](../supabase/dashboard-deploy/stripe-webhook.ts). Both use the existing sandbox key and app URL. Keep the Stripe webhook endpoint URL, signing secret, and event subscriptions.
+
 If a maintainer already uses an authenticated Supabase CLI checkout, the equivalent deployment is:
 
 ```sh

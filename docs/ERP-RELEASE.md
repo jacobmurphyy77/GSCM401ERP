@@ -10,6 +10,10 @@ Open Supabase project `skfmrqrsmnsmoniyuzdq` → Edge Functions. Create or updat
 
 Turn off **Verify JWT with legacy secret** for this function. Its handler validates the employee bearer token through Supabase Auth and checks the staff role and order ownership itself. It reuses the existing `STRIPE_SECRET_KEY` and `APP_URL` secrets. Keep the current working customer checkout function `quick-responder` and existing Stripe webhook.
 
+Also deploy or update **`exchange-balance-checkout`** from [the generated single-file function](../supabase/dashboard-deploy/exchange-balance-checkout.ts), with **Verify JWT with legacy secret** turned off. It independently validates the employee token and role, and reuses the existing `STRIPE_SECRET_KEY` and `APP_URL` secrets.
+
+Update the existing **`stripe-webhook`** function with [the generated webhook file](../supabase/dashboard-deploy/stripe-webhook.ts). Keep its current Stripe webhook URL, signing secret, and subscribed events. The updated handler verifies exchange checkout payments and clears abandoned checkout sessions.
+
 ## 2. Run the atomic SQL upgrade
 
 Open Supabase SQL Editor, start a new query, and paste the entire [complete ERP upgrade](../supabase/rollout/20261201_erp_upgrade.sql). Run it and wait for **ERP release ready**.
