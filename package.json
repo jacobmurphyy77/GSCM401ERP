@@ -16,6 +16,7 @@
     "test:barcodes": "node --test tests/barcodes.test.mjs",
     "test:operations": "node --test tests/operations*.test.mjs",
     "prepare:operations": "node scripts/prepare-operations-release.mjs",
+    "prepare:erp": "node scripts/prepare-erp-release.mjs",
     "test:ui": "playwright test"
   },
   "dependencies": {

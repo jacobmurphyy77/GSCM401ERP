@@ -93,8 +93,8 @@ export function ProcurementSettings({ onChanged }: { onChanged?: () => void | Pr
       if (amount > (selectedBalance?.owed ?? 0)) throw new Error("Payment cannot exceed the outstanding PO balance. Refresh if another employee already recorded a payment.");
       const { data, error: paymentFailure } = await supabase.rpc("record_supplier_payment", { p_order_id: selectedOrder.id, p_amount: amount, p_reference: reference });
       if (paymentFailure) throw new Error(paymentFailure.message);
-      if (!data || data.owed === undefined) throw new Error("Payment could not be confirmed. Refresh history before retrying with the same reference.");
-      setMessage(`${data.repeated ? "Previously recorded payment found" : "Supplier payment recorded"}. Remaining PO balance: ${money(data.owed)}. No money was transferred by this screen.`);
+      if (!data || data.amount_owed === undefined) throw new Error("Payment could not be confirmed. Refresh history before retrying with the same reference.");
+      setMessage(`${data.repeated ? "Previously recorded payment found" : "Supplier payment recorded"}. Remaining PO balance: ${money(data.amount_owed)}. No money was transferred by this screen.`);
       setPaymentOrder(""); setPaymentAmount(""); setPaymentReference(""); await changed();
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Payment could not be confirmed. Refresh history before retrying."); }
     finally { setBusy(false); }

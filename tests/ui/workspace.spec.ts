@@ -9,9 +9,10 @@ const encoded = (value: object) => Buffer.from(JSON.stringify(value)).toString("
 const fakeToken = `${encoded({ alg: "HS256", typ: "JWT" })}.${encoded({ sub: manager.id, aud: "authenticated", role: "authenticated", exp: 4102444800, iat: 1767225600 })}.MOCK-NOT-A-REAL-SIGNATURE`;
 const fakeSession = { access_token: fakeToken, refresh_token: "MOCK-REFRESH-NOT-A-CREDENTIAL", expires_in: 86400, expires_at: 4102444800, token_type: "bearer", user: manager };
 
-type WorkflowState={tables:Record<string,Row[]>;failOrders?:boolean;failSupply?:boolean;dispatchMissing?:boolean;mutations:string[]};
-async function setup(page: Page, authenticated = true, pos?: { calls: number }, workflow?:WorkflowState) {
-  const tables=workflow?.tables??data;
+type WorkflowState={tables:Record<string,Row[]>;failOrders?:boolean;failSupply?:boolean;dispatchMissing?:boolean;failReceipt?:boolean;lostReceiptReply?:boolean;failManual?:boolean;failPurchase?:boolean;mutations:string[];requests?:{name:string;body:Row}[]};
+type PosMock={calls:number;verifyPaid?:boolean;failCreate?:boolean;actions?:string[]};
+async function setup(page: Page, authenticated = true, pos?: PosMock, workflow?:WorkflowState) {
+  const tables=workflow?.tables??(pos?structuredClone(data):data);
   const unexpected: string[] = [];
   await page.addInitScript(() => {
     const state = window as Window & { mockCameraCalls?: number };
@@ -49,14 +50,49 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
       const customer=tables.customers.find(row=>row.id===order?.customer_id);
       return route.fulfill({status:200,headers,body:JSON.stringify({sent:true,recipient:customer?.email,message:`Receipt sent to ${customer?.email}.`})});
     }
-    if (pos && url.pathname === "/rest/v1/rpc/checkout_pos" && request.method() === "POST") {
-      pos.calls += 1;
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      const paid = data.sales_orders.find((order) => order.id === fixture.customerOrderId)!;
-      return route.fulfill({ status: 200, headers, body: JSON.stringify({ order_id: paid.id, order_number: paid.order_number, total: paid.total }) });
+    if (pos && url.pathname === "/functions/v1/pos-checkout" && request.method() === "POST") {
+      const body=request.postDataJSON();pos.actions?.push(body.action);
+      const order=tables.sales_orders.find(row=>row.id===fixture.customerOrderId)!;
+      if(body.action==='create'){
+        pos.calls+=1;await new Promise(resolve=>setTimeout(resolve,150));
+        if(pos.failCreate)return route.fulfill({status:503,headers,body:JSON.stringify({error:'Stripe is temporarily unavailable. Resume this checkout before trying again.'})});
+        Object.assign(order,{status:'placed',payment_status:'unpaid',created_by:manager.id,checkout_channel:'pos',checkout_request_id:body.request_id,stripe_checkout_session_id:'cs_test_posmock'});
+        return route.fulfill({status:200,headers,body:JSON.stringify({url:'https://checkout.stripe.com/c/pay/cs_test_posmock',session_id:'cs_test_posmock',order_id:order.id})});
+      }
+      if(body.action==='cancel'){
+        order.status='cancelled';
+        return route.fulfill({status:200,headers,body:JSON.stringify({cancelled:true,order_id:order.id,request_id:order.checkout_request_id})});
+      }
+      if(body.action==='verify'){
+        const paid=pos.verifyPaid!==false;if(paid)Object.assign(order,{status:'closed',payment_status:'paid'});
+        return route.fulfill({status:200,headers,body:JSON.stringify({paid,order_id:order.id,order_number:order.order_number,total:order.total,request_id:order.checkout_request_id})});
+      }
     }
     if(workflow&&url.pathname.startsWith('/rest/v1/rpc/')&&request.method()==='POST'){
-      const name=url.pathname.split('/').at(-1)!;const body=request.postDataJSON();workflow.mutations.push(name);
+      const name=url.pathname.split('/').at(-1)!;const body=request.postDataJSON();workflow.mutations.push(name);workflow.requests?.push({name,body});
+      if(name==='create_purchase_order'||name==='create_order_purchase'){
+        if(workflow.failPurchase)return route.fulfill({status:400,headers,body:JSON.stringify({message:'Supplier order could not be confirmed'})});
+        const existing=tables.purchase_orders.find(row=>row.client_request_id===body.p_request_id);
+        if(existing)return route.fulfill({status:200,headers,body:JSON.stringify(existing.id)});
+        const id='93000000-0000-0000-0000-'+String(tables.purchase_orders.length+1).padStart(12,'0');
+        const lines=(body.p_lines as Row[]).map((line,index)=>({id:`${id}-${index}`,item_id:line.item_id,quantity_ordered:line.quantity,quantity_received:0,unit_cost:line.unit_cost,purchase_order_id:id}));
+        const amount=lines.reduce((sum,line)=>sum+Number(line.quantity_ordered)*Number(line.unit_cost),0);
+        tables.purchase_orders.unshift({id,po_number:1000+tables.purchase_orders.length,supplier_id:body.p_supplier_id,location_id:body.p_location_id,status:'sent',amount,ordered_at:'2026-12-01',expected_at:'2026-12-08',created_by:manager.id,client_request_id:body.p_request_id,purchase_order_lines:lines});
+        tables.purchase_order_lines.push(...lines);
+        return route.fulfill({status:200,headers,body:JSON.stringify(id)});
+      }
+      if(name==='record_supplier_payment'){
+        const purchase=tables.purchase_orders.find(row=>row.id===body.p_order_id)!;
+        const payments=tables.supplier_payments??(tables.supplier_payments=[]);
+        if(!payments.some(row=>row.purchase_order_id===body.p_order_id&&row.payment_reference===body.p_reference))payments.push({id:`payment-${payments.length}`,purchase_order_id:body.p_order_id,amount:body.p_amount,payment_reference:body.p_reference,paid_at:new Date().toISOString()});
+        const paid=payments.filter(row=>row.purchase_order_id===body.p_order_id).reduce((sum,row)=>sum+Number(row.amount),0);
+        return route.fulfill({status:200,headers,body:JSON.stringify({amount_paid:paid,amount_owed:Number(purchase.amount)-paid,status:purchase.status})});
+      }
+      if(name==='complete_production_order'){
+        const work=tables.production_orders.find(row=>row.id===body.p_work_order_id)!;
+        Object.assign(work,{quantity_good:body.p_good,quantity_scrapped:body.p_scrapped,quality_reason:body.p_quality_reason,status:'completed',finished_at:new Date().toISOString()});
+        return route.fulfill({status:200,headers,body:JSON.stringify(work.rolled_up_cost)});
+      }
       if(name==='record_purchase_order_dispatch'){
         const records=tables.purchase_order_dispatches??(tables.purchase_order_dispatches=[]);
         const entry={id:body.p_request_id,purchase_order_id:body.p_order_id,method:body.p_method,recipient:body.p_recipient,reference:body.p_reference,recorded_at:new Date().toISOString()};
@@ -64,6 +100,10 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
         return route.fulfill({status:200,headers,body:JSON.stringify(entry)});
       }
       if(name==='confirm_purchase_order_receipt'){
+        if(workflow.failReceipt)return route.fulfill({status:400,headers,body:JSON.stringify({message:'Receipt is temporarily blocked'})});
+        const batches=tables.purchase_receipt_batches??(tables.purchase_receipt_batches=[]);
+        const previous=batches.find(row=>row.request_id===body.p_request_id);
+        if(previous)return route.fulfill({status:200,headers,body:JSON.stringify(previous.result)});
         const purchase=tables.purchase_orders.find(row=>row.id===body.p_order_id);
         if(!purchase)throw new Error('Mock purchase order missing');
         const movements=tables.inventory_movements??(tables.inventory_movements=[]),now=new Date().toISOString();
@@ -78,9 +118,13 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
           movements.push({id:`receipt-${movements.length}`,item_id:received.item_id,location_id:purchase.location_id,quantity_delta:received.quantity,reason_code:'PURCHASE_RECEIPT',reference_type:'purchase_order',reference_id:purchase.id,actor_id:manager.id,created_at:now});
         }
         purchase.status=(purchase.purchase_order_lines as Row[]).every(line=>Number(line.quantity_received)>=Number(line.quantity_ordered))?'received':'partially_received';
-        return route.fulfill({status:200,headers,body:JSON.stringify({order_id:purchase.id,status:purchase.status,line_count:body.p_lines.length,received_by:manager.id})});
+        const result={order_id:purchase.id,status:purchase.status,line_count:body.p_lines.length,received_by:manager.id};
+        batches.push({request_id:body.p_request_id,purchase_order_id:purchase.id,posted_by:manager.id,result});
+        if(workflow.lostReceiptReply)return route.fulfill({status:400,headers,body:JSON.stringify({message:'Receipt response was lost after posting'})});
+        return route.fulfill({status:200,headers,body:JSON.stringify(result)});
       }
       if(name==='confirm_manual_inventory_adjustment'){
+        if(workflow.failManual)return route.fulfill({status:400,headers,body:JSON.stringify({message:'Adjustment blocked for audit test'})});
         if(body.p_confirmed!==true)throw new Error('Mock requires manual confirmation');
         for(const stock of [tables.inventory,tables.inventory_by_location]){
           const row=stock.find(entry=>entry.item_id===body.p_item_id&&entry.location_id===body.p_location_id);
@@ -141,7 +185,7 @@ async function setup(page: Page, authenticated = true, pos?: { calls: number }, 
   return unexpected;
 }
 
-async function employee(page: Page, pos?: { calls: number }, workflow?:WorkflowState) {
+async function employee(page: Page, pos?: PosMock, workflow?:WorkflowState) {
   const unexpected = await setup(page, true, pos, workflow);
   await page.goto("/GSCM401ERP/employee/");
   await expect(page.getByRole("heading", { name: "Good day, team" })).toBeVisible();
@@ -289,6 +333,8 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await page.getByRole("button", { name: "Reports", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Know where the business stands." })).toBeVisible();
   await expect(page.getByText("Loading the operating records behind your reports…")).toHaveCount(0);
+  await page.getByLabel("Report start date").fill("");
+  await expect(page.getByRole("region", { name: "Management reports" }).getByRole("alert")).toContainText("Choose a valid start and end date.");
   await page.getByLabel("Report start date").fill("2026-01-01");
   await expect(page.locator(".report-kpis").getByText("Net revenue", { exact: true })).toBeVisible();
   await page.locator(".report-kpis").getByRole("button", { name: /^Net revenue:/ }).click();
@@ -442,6 +488,81 @@ test('receiving scans use the PO item, preserve stock until confirmation, and ca
   expect(unexpected).toEqual([]);
 });
 
+test('receiving rejects changed quantities and preserves a failed draft and its retry ID',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[],requests:[],failReceipt:true};
+  const purchase=tables.purchase_orders[0],line=(purchase.purchase_order_lines as Row[])[0],item=tables.items.find(row=>row.id===line.item_id)!;
+  const remaining=Number(line.quantity_ordered)-Number(line.quantity_received);
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:/^Receiving(?::|$)/}).click();
+  const card=page.locator('details.receiving-order',{hasText:`PO-${purchase.po_number}`}),input=card.getByLabel(`Received now for ${item.name}`),post=card.getByRole('button',{name:'Post confirmed receipt',exact:true});
+  await input.fill(String(remaining+1));await expect(post).toBeDisabled();await expect(card.getByRole('alert')).toContainText(`Only ${remaining} units`);
+  await input.fill('1.5');await expect(post).toBeDisabled();await expect(input).toHaveValue('1.5');await expect(card.getByRole('alert')).toContainText('whole number');
+  await input.fill('2');await card.getByRole('checkbox',{name:'I confirm 2 units',exact:true}).check();await post.click();
+  await expect(page.locator('.notice.banner')).toContainText('Receipt is temporarily blocked');
+  await expect(input).toHaveValue('2');await expect(card.getByRole('checkbox',{name:'I confirm 2 units',exact:true})).toBeChecked();
+  workflow.failReceipt=false;await post.click();await expect(input).toHaveValue('');
+  const calls=workflow.requests!.filter(call=>call.name==='confirm_purchase_order_receipt');
+  expect(calls).toHaveLength(2);expect(calls[0].body.p_request_id).toBe(calls[1].body.p_request_id);
+  expect(Number(line.quantity_received)).toBe(2);expect(unexpected).toEqual([]);
+});
+
+test('receiving recovers a committed batch when the response was lost',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[],lostReceiptReply:true};
+  const purchase=tables.purchase_orders[0],line=(purchase.purchase_order_lines as Row[])[0],item=tables.items.find(row=>row.id===line.item_id)!;
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:/^Receiving(?::|$)/}).click();
+  const card=page.locator('details.receiving-order',{hasText:`PO-${purchase.po_number}`});
+  await card.getByLabel(`Received now for ${item.name}`).fill('2');await card.getByRole('checkbox',{name:'I confirm 2 units',exact:true}).check();await card.getByRole('button',{name:'Post confirmed receipt',exact:true}).click();
+  await expect(page.locator('.notice.banner')).toContainText('1 confirmed item added to inventory');
+  await expect(card.getByLabel(`Received now for ${item.name}`)).toHaveValue('');
+  expect(Number(line.quantity_received)).toBe(2);expect(tables.purchase_receipt_batches).toHaveLength(1);expect(unexpected).toEqual([]);
+});
+
+test('purchase drafts accept multiple parts and quoted costs and survive a failed submission',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[],requests:[],failPurchase:true};
+  const parts=tables.items.filter(row=>row.compatible_bike_id).slice(0,2);
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Purchasing',exact:true}).click();
+  const form=page.locator('.purchase-order-form');
+  await form.getByLabel('PO part for line 1').selectOption(String(parts[0].id));await form.getByLabel('PO quantity for line 1').fill('3');await form.getByLabel('PO unit cost for line 1').fill('6.25');
+  await form.getByRole('button',{name:'Add another part',exact:true}).click();await form.getByLabel('PO part for line 2').selectOption(String(parts[1].id));await form.getByLabel('PO quantity for line 2').fill('2');await form.getByLabel('PO unit cost for line 2').fill('1.10');
+  await expect(form).toContainText('PO total: $20.95');await form.getByRole('button',{name:'Create purchase order',exact:true}).click();
+  await expect(page.locator('.notice.banner')).toContainText('Supplier order could not be confirmed');await expect(form.getByLabel('PO quantity for line 1')).toHaveValue('3');
+  workflow.failPurchase=false;await form.getByRole('button',{name:'Create purchase order',exact:true}).click();
+  await expect(page.getByRole('dialog')).toBeVisible();await page.getByRole('dialog').getByRole('button',{name:/^Close /}).click();
+  await expect(form.getByLabel('PO part for line 1')).toHaveValue('');
+  const calls=workflow.requests!.filter(call=>call.name==='create_purchase_order');expect(calls).toHaveLength(2);expect(calls[0].body.p_request_id).toBe(calls[1].body.p_request_id);
+  expect((calls[1].body.p_lines as Row[]).map(row=>[row.quantity,row.unit_cost])).toEqual([[3,6.25],[2,1.1]]);expect(Number(tables.purchase_orders[0].amount)).toBe(20.95);
+  await form.screenshot({path:test.info().outputPath('purchase-draft.png')});expect(unexpected).toEqual([]);
+});
+
+test('MRP can still purchase a historical part needed by an older saved recipe',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};const part=tables.items.find(row=>row.sku==='PART-FRAME')!,warehouse=tables.locations.find(row=>row.name==='Logan Warehouse')!;
+  tables.mrp_four_weeks=[{location_id:warehouse.id,location_name:warehouse.name,component_item_id:part.id,component_item:part.name,parent_item:'Older saved recipe',requirement_date:'2026-12-01',gross_requirement:3,on_hand:0,open_purchase_quantity:0,suggested_order_quantity:3,order_by_date:'2026-11-24'}];
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'MRP',exact:true}).click();await page.getByRole('button',{name:'Prepare purchase order',exact:true}).click();
+  const form=page.locator('.purchase-order-form');await expect(form.getByLabel('PO part for line 1')).toHaveValue(String(part.id));await expect(form.getByLabel('PO quantity for line 1')).toHaveValue('3');await expect(form).toContainText('older saved recipe');expect(unexpected).toEqual([]);
+});
+
+test('supplier payment acknowledgement uses the saved balance rather than reporting a false failure',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};const purchase=tables.purchase_orders[0];
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Purchasing',exact:true}).click();
+  await page.getByText('Supplier settings, payments & performance',{exact:true}).click();await page.getByText('Supplier payments & outstanding purchase orders',{exact:true}).click();
+  const controls=page.getByRole('region',{name:'Purchasing settings and supplier payments'});
+  await controls.getByRole('combobox',{name:'Purchase order',exact:true}).selectOption(String(purchase.id));await controls.getByLabel('Amount',{exact:true}).fill('10');await controls.getByLabel('Payment reference',{exact:true}).fill('AUDIT-UI-PAYMENT');
+  await controls.getByRole('button',{name:/Record.*payment/i}).click();
+  await expect(controls.getByRole('status')).toContainText('Supplier payment recorded');await expect(controls.getByRole('status')).toContainText(new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(purchase.amount)-10));
+  await expect(controls.getByRole('alert')).toHaveCount(0);expect(workflow.mutations).toEqual(['record_supplier_payment']);expect(unexpected).toEqual([]);
+});
+
+test('production output belongs to one work order and accounts for all started units',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[],requests:[]};const first=tables.production_orders[0];
+  tables.production_orders.push({...first,id:'94000000-0000-0000-0000-000000000001',work_number:2,quantity_started:5});
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Production',exact:true}).click();
+  await page.getByText(`Record result for WO-${first.work_number}`,{exact:true}).click();await page.getByText('Record result for WO-2',{exact:true}).click();
+  const good=page.getByLabel(`Good units for WO-${first.work_number}`),post=page.getByRole('button',{name:`Complete WO-${first.work_number}`,exact:true});
+  await expect(good).toHaveValue(String(first.quantity_started));await expect(page.getByLabel('Good units for WO-2')).toHaveValue('5');
+  await good.fill('0.5');await expect(post).toBeDisabled();await good.fill('0');await expect(post).toBeDisabled();await page.getByLabel(`Scrap reason for WO-${first.work_number}`).fill('FRAME_DAMAGE');await post.click();
+  await expect(page.getByLabel('Good units for WO-2')).toHaveValue('5');
+  const call=workflow.requests!.find(call=>call.name==='complete_production_order')!;expect(call.body.p_good).toBe(0);expect(call.body.p_scrapped).toBe(Number(first.quantity_started));expect(unexpected).toEqual([]);
+});
+
 test("customer chooses compatible parts and sees the stored paid order journey", async ({ page }) => {
   const unexpected = await setup(page);
   await page.goto("/GSCM401ERP/");
@@ -485,10 +606,34 @@ test("customer chooses compatible parts and sees the stored paid order journey",
   expect(unexpected).toEqual([]);
 });
 
+test('customer account leaves an unfinished cashier payment under employee control',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
+  const order=tables.sales_orders.find(row=>row.id===fixture.customerOrderId)!,customer=tables.customers.find(row=>row.user_id===manager.id)!;
+  Object.assign(order,{customer_id:customer.id,status:'placed',payment_status:'unpaid',checkout_channel:'pos',checkout_request_id:'95000000-0000-0000-0000-000000000001',stripe_checkout_session_id:'cs_test_employee',requested_at:new Date().toISOString()});
+  const unexpected=await setup(page,true,undefined,workflow);await page.goto('/GSCM401ERP/');await page.getByRole('button',{name:'My account and orders',exact:true}).click();
+  const card=page.locator('details.customer-order',{hasText:`Order ${fixture.customerOrderNumber}`});
+  await expect(card).toBeVisible();if(!await card.evaluate(element=>(element as HTMLDetailsElement).open))await card.locator('summary').click();
+  await expect(card).toContainText('This payment is managed by an employee at the store');
+  await expect(card.getByRole('button',{name:'Resume secure checkout'})).toHaveCount(0);await expect(card.getByRole('button',{name:'Cancel unpaid order'})).toHaveCount(0);
+  expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});
+
+test('POS shows the same discount and tax cents that its saved receipt will use',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
+  const bike=tables.items.find(row=>row.sku==='BIKE-STREET')!,bar=tables.items.find(row=>row.sku==='PART-BAR-MOUNTAIN')!,location=tables.locations.find(row=>row.name==='Logan Storefront')!;
+  bike.sale_price=899;bar.sale_price=79.35;location.tax_rate=.073;
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Point of sale',exact:true}).click();
+  await page.getByRole('combobox',{name:'Storefront',exact:true}).selectOption(String(location.id));
+  await page.locator('.product-card').filter({hasText:'BIKE-STREET'}).click();await page.locator('.product-card').filter({hasText:'PART-BAR-MOUNTAIN'}).click();await page.getByLabel('Discount code',{exact:true}).fill(' wrightiscool ');
+  await expect(page.locator('.totals strong')).toHaveText(['$978.35','−$146.75','$60.71','$892.31']);expect(unexpected).toEqual([]);
+});
+
 test("employee and customer layouts remain usable at 720px", async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 1000 });
   await employee(page);
   await expect(page.getByRole("button", { name: "Sales orders", exact: true })).toBeVisible();
+  await page.getByRole('button',{name:'Purchasing',exact:true}).click();await expect(page.locator('body')).toHaveJSProperty('scrollWidth',720);
+  await page.getByRole('button',{name:'Production',exact:true}).click();await expect(page.locator('body')).toHaveJSProperty('scrollWidth',720);
   await page.screenshot({ path: test.info().outputPath('mock-employee-720.png'), fullPage: true });
   await page.goto("/GSCM401ERP/");
   await expect(page.getByRole("button", { name: "My account and orders" })).toBeVisible();
@@ -497,24 +642,61 @@ test("employee and customer layouts remain usable at 720px", async ({ page }) =>
 });
 
 
-test("two rapid POS submits create only one mocked sale and display its stored receipt", async ({ page }) => {
-  const pos = { calls: 0 };
+test("POS opens one Stripe checkout and displays a paid receipt only after server verification", async ({ page }) => {
+  const pos:PosMock = { calls: 0,actions:[] };
   const unexpected = await employee(page, pos);
+  await page.route('https://checkout.stripe.com/c/pay/cs_test_posmock',route=>route.fulfill({contentType:'text/html',body:'<h1>Local Stripe checkout fixture</h1>'}));
   await page.getByRole("button", { name: "Point of sale", exact: true }).click();
   await page.locator(".product-card").filter({ hasText: "PART-WHEEL-STREET" }).click();
-  const submit = page.getByRole("button", { name: "Complete sale", exact: true });
+  await page.locator(".product-card").filter({ hasText: "PART-WHEEL-STREET" }).click();
+  await page.locator(".product-card").filter({ hasText: "BIKE-STREET" }).click();
+  const submit = page.getByRole("button", { name: "Pay with Stripe (test)", exact: true });
   await expect(submit).toBeEnabled();
-  // Same-turn events exercise the synchronous mutation gate before an async RPC
-  // completes. The test route responds after150ms and never reaches Supabase.
+  await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  // Same-turn events exercise the synchronous gate before the function returns.
   await submit.evaluate((button) => {
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
+  await expect(page).toHaveURL('https://checkout.stripe.com/c/pay/cs_test_posmock');
+  expect(pos.calls).toBe(1);expect(pos.actions).toEqual(['create']);
+  await page.goto('/GSCM401ERP/employee/?pos_checkout=success&session_id=cs_test_posmock');
   await expect(page.getByRole("heading", { name: `Receipt · Order ${fixture.customerOrderNumber}`, exact: true })).toBeVisible();
   await expect(page.locator(".pos-receipt")).toContainText("Paid");
-  expect(pos.calls).toBe(1);
+  await expect(page.locator('.cart-row')).toHaveCount(0);
+  expect(pos.actions).toEqual(['create','verify']);
   expect(unexpected).toEqual([]);
   await page.locator(".pos-receipt").screenshot({ path: test.info().outputPath('mock-pos-receipt.png') });
+});
+
+test('a success URL cannot complete an unpaid POS payment; cancellation restores its cart',async({page})=>{
+  const pos:PosMock={calls:0,verifyPaid:false,actions:[]};const unexpected=await employee(page,pos);
+  await page.route('https://checkout.stripe.com/c/pay/cs_test_posmock',route=>route.fulfill({contentType:'text/html',body:'<h1>Local Stripe checkout fixture</h1>'}));
+  await page.getByRole('button',{name:'Point of sale',exact:true}).click();
+  await page.locator('.product-card').filter({hasText:'PART-WHEEL-STREET'}).click();
+  await page.getByRole('button',{name:'Pay with Stripe (test)',exact:true}).click();
+  await expect(page).toHaveURL('https://checkout.stripe.com/c/pay/cs_test_posmock');
+  await page.goto('/GSCM401ERP/employee/?pos_checkout=success&session_id=cs_test_posmock');
+  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('Payment is not complete');
+  await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Unfinished POS payments',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Cancel payment',exact:true}).click();
+  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('stock hold was released');
+  await expect(page.getByRole('heading',{name:'Unfinished POS payments',exact:true})).toHaveCount(0);
+  await expect(page.locator('.cart-row')).toContainText('Street Wheel');
+  await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  expect(pos.actions).toEqual(['create','verify','cancel']);expect(unexpected).toEqual([]);
+});
+
+test('a POS provider failure preserves the cart and cannot fall back to recording a paid sale',async({page})=>{
+  const pos:PosMock={calls:0,failCreate:true,actions:[]};const unexpected=await employee(page,pos);
+  await page.getByRole('button',{name:'Point of sale',exact:true}).click();
+  await page.locator('.product-card').filter({hasText:'PART-WHEEL-STREET'}).click();
+  await page.getByRole('button',{name:'Pay with Stripe (test)',exact:true}).click();
+  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('Stripe is temporarily unavailable');
+  await expect(page.locator('.cart-row')).toHaveCount(1);await expect(page.locator('.pos-receipt')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Complete sale',exact:true})).toHaveCount(0);
+  expect(pos.actions).toEqual(['create']);expect(unexpected).toEqual([]);
 });
 
 test('PO documents download without claiming delivery; explicit sending confirmation is stored',async({page})=>{

@@ -31,11 +31,11 @@ export function itemPolicyPayload(draft: ItemPolicyDraft) {
   };
 }
 
-export function supplierPaymentBalances(orders: { id: string; amount: number | string }[], payments: { purchase_order_id: string; amount: number | string }[]) {
+export function supplierPaymentBalances(orders: { id: string; amount: number | string; status?: string }[], payments: { purchase_order_id: string; amount: number | string }[]) {
   const paid = new Map<string, number>();
   for (const payment of payments) paid.set(payment.purchase_order_id, (paid.get(payment.purchase_order_id) ?? 0) + Math.round(Number(payment.amount) * 100));
   return new Map(orders.map((order) => {
     const amountPaid = (paid.get(order.id) ?? 0) / 100;
-    return [order.id, { amountPaid, owed: Math.max(0, Math.round(Number(order.amount) * 100) - (paid.get(order.id) ?? 0)) / 100 }];
+    return [order.id, { amountPaid, owed: order.status === "closed" && !paid.has(order.id) ? 0 : Math.max(0, Math.round(Number(order.amount) * 100) - (paid.get(order.id) ?? 0)) / 100 }];
   }));
 }

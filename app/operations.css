@@ -134,3 +134,10 @@
 .po-confirm input { width: 18px; height: 18px; flex: 0 0 18px; }
 .po-dispatch-history article { border-top: 1px solid #e2e9ee; padding: .8rem 0; }
 .po-dispatch-history p,.po-dispatch-history small { color: #718795; font-size: .8rem; }
+.purchase-draft-line { display:grid;grid-template-columns:minmax(200px,2fr) minmax(85px,1fr) minmax(100px,1fr) auto;gap:12px;align-items:end;padding:12px 0;border-bottom:1px solid #e5ebf0;margin-bottom:12px; }
+.purchase-draft-line label { min-width:0; }
+.purchase-draft-line select,.purchase-draft-line input { width:100%; }
+.purchase-draft-line button { margin-bottom:1rem; }
+@media(max-width:800px) { .purchase-draft-line { grid-template-columns:1fr 1fr; }.purchase-draft-line>label:first-child { grid-column:1 / -1; } }
+
+@media(max-width:900px) { .erp-shell .split-grid { grid-template-columns:1fr; } }

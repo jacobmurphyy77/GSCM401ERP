@@ -59,7 +59,7 @@ To roll back a frontend change, revert the relevant source commit through a revi
 
 ## Backend status and limits
 
-See [the operations release guide](docs/OPERATIONS-RELEASE.md) for existing capabilities and remaining setup. It records purchase-order sending audit migration 007 as pending and automatic confirmation email delivery as unconfigured. The hosting workflow does not apply that migration or enable email. Stripe checkout is a sandbox demo, not live payment processing.
+See [the current ERP release guide](docs/ERP-RELEASE.md) for the pending additive Supabase upgrade and payment function. The hosting workflow does not apply SQL, deploy functions or enable email. Stripe checkout is a sandbox demo, not live payment processing.
 
 GitHub Pages and Supabase both offer free plans with usage quotas and service policies. Supabase free projects may pause after inactivity; authentication emails also have rate limits. Public visitors do not need hosting accounts, but free hosting does not mean unlimited traffic, storage, accounts, or guaranteed uptime. Monitor the providers' usage dashboards before a class demonstration. GitHub Pages is appropriate here for the course demo, not a production ecommerce service; review its usage policy before real commercial use.
 

@@ -4,7 +4,7 @@ export type ReportLocation = { id: string; name: string; city: string; location_
 export type ReportLine = { item_id: string; quantity: ReportNumber; unit_price: ReportNumber; unit_cost: ReportNumber };
 export type ReportOrder = { id: string; order_number: ReportNumber; location_id: string; status: string; payment_status: string; requested_at: string; subtotal: ReportNumber; discount_amount: ReportNumber; sales_order_lines: ReportLine[] };
 export type ReportReturn = { id: string; order_id: string; item_id: string; location_id: string; quantity: ReportNumber; created_at: string };
-export type ReportEntry = { id: string; entry_date: string; account: string; debit: ReportNumber; credit: ReportNumber; reference_type: string; reference_id: string | null };
+export type ReportEntry = { id: string; entry_date: string; account: string; debit: ReportNumber; credit: ReportNumber; reference_type: string; reference_id: string | null; location_id?: string | null; item_id?: string | null };
 export type ReportStock = { item_id: string; item_name: string; sku: string; location_id: string; location_name: string; on_hand: ReportNumber; reserved: ReportNumber; available: ReportNumber; average_cost: ReportNumber };
 export type ReportWorkOrder = { id: string; work_number: ReportNumber; item_id: string; location_id: string; quantity_started: ReportNumber; quantity_good: ReportNumber; quantity_scrapped: ReportNumber; status: string; started_at: string | null; finished_at: string | null; quality_reason: string | null; rolled_up_cost: ReportNumber; created_at: string };
 export type ReportSupplier = { id: string; name: string; quoted_lead_days: ReportNumber; payment_terms_days: ReportNumber };
@@ -22,12 +22,32 @@ const dayMs = 86400000;
 // Collecting/remitting sales tax changes a liability, never operating expense.
 export const isReportExpense = (account: string) => account.replaceAll(" ", "").toLowerCase() !== "salestaxpayable" && account.includes("Expense");
 const day = (value: string) => value.slice(0, 10);
-export const isInReportPeriod = (date: string | null, filters: Pick<ReportFilters, "from" | "to">) => Boolean(date && day(date) >= filters.from && day(date) <= filters.to);
-export const reportPeriodDays = (filters: Pick<ReportFilters, "from" | "to">) => Math.max(1, Math.round((Date.parse(filters.to) - Date.parse(filters.from)) / dayMs) + 1);
+export const validReportDates = (filters: Pick<ReportFilters, "from" | "to">) => Boolean(/^\d{4}-\d{2}-\d{2}$/.test(filters.from) && /^\d{4}-\d{2}-\d{2}$/.test(filters.to) && Number.isFinite(Date.parse(filters.from)) && Number.isFinite(Date.parse(filters.to)) && filters.from <= filters.to);
+export const isInReportPeriod = (date: string | null, filters: Pick<ReportFilters, "from" | "to">) => Boolean(validReportDates(filters) && date && day(date) >= filters.from && day(date) <= filters.to);
+export const reportPeriodDays = (filters: Pick<ReportFilters, "from" | "to">) => validReportDates(filters) ? Math.max(1, Math.round((Date.parse(filters.to) - Date.parse(filters.from)) / dayMs) + 1) : 1;
 export function reportPeriodKey(date: string, granularity: ReportFilters["granularity"]) {
   const value = new Date(`${day(date)}T00:00:00Z`);
   if (granularity === "week") value.setUTCDate(value.getUTCDate() - ((value.getUTCDay() + 6) % 7));
   return value.toISOString().slice(0, 10);
+}
+
+// Allocate each saved posting in whole cents before filtering. The remainder
+// follows the largest fractional shares, with stable item IDs breaking ties.
+// Product views therefore add back to the company posting and its drill-down.
+function allocatePosting(amount: number, lines: ReportLine[], cost: boolean) {
+  const cents = Math.round(Math.abs(amount) * 100), sign = amount < 0 ? -1 : 1;
+  const weights = lines.map(line => Math.max(0, reportNumber(line.quantity) * reportNumber(cost ? line.unit_cost : line.unit_price)));
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const shares = lines.map((line, index) => {
+    const exact = cents * (total ? weights[index] / total : 1 / lines.length);
+    return { itemId: line.item_id, cents: Math.floor(exact), remainder: exact - Math.floor(exact), index };
+  });
+  const remaining = cents - shares.reduce((sum, share) => sum + share.cents, 0);
+  const ranked = [...shares].sort((a, b) => b.remainder - a.remainder || a.itemId.localeCompare(b.itemId) || a.index - b.index);
+  for (let index = 0; index < remaining && ranked.length; index++) ranked[index % ranked.length].cents++;
+  const allocated = new Map<string, number>();
+  for (const share of shares) allocated.set(share.itemId, round((allocated.get(share.itemId) ?? 0) + sign * share.cents / 100));
+  return allocated;
 }
 
 export function buildReports(data: ReportData, filters: ReportFilters, today = new Date().toISOString().slice(0, 10)) {
@@ -58,33 +78,34 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
     const amount = entry.account === "Revenue" ? reportNumber(entry.credit) - reportNumber(entry.debit) : reportNumber(entry.debit) - reportNumber(entry.credit);
     const returned = entry.reference_id ? returnMap.get(entry.reference_id) : undefined;
     const order = returned ? orderMap.get(returned.order_id) : entry.reference_id ? orderMap.get(entry.reference_id) : undefined;
+    const allocation = order && !returned ? allocatePosting(amount, order.sales_order_lines, entry.account === "Cost of Goods Sold") : undefined;
     let fraction = 1;
     let selectedLines: ReportLine[] = [];
     if (returned) {
-      if (!matchesLocation(returned.location_id) || !matchesItem(returned.item_id)) continue;
+      if (!matchesLocation(order?.location_id ?? returned.location_id) || !matchesItem(returned.item_id)) continue;
     } else if (order) {
       if (!matchesLocation(order.location_id)) continue;
       selectedLines = order.sales_order_lines.filter((line) => matchesItem(line.item_id));
       if (hasItemScope) {
-        const value = (line: ReportLine) => reportNumber(line.quantity) * reportNumber(entry.account === "Cost of Goods Sold" ? line.unit_cost : line.unit_price);
-        const total = order.sales_order_lines.reduce((sum, line) => sum + value(line), 0);
-        fraction = total > 0 ? selectedLines.reduce((sum, line) => sum + value(line), 0) / total : 0;
+        const allocated = round(selectedLines.reduce((sum, line) => sum + (allocation?.get(line.item_id) ?? 0), 0));
+        fraction = amount ? allocated / amount : 0;
       }
+    } else if (entry.location_id) {
+      if (!matchesLocation(entry.location_id) || (hasItemScope && (!entry.item_id || !matchesItem(entry.item_id)))) continue;
     } else if (!companyScope) {
       if (isReportExpense(entry.account)) unallocatedExpenses += amount;
       continue;
     }
-    const scoped = amount * fraction;
+    const scoped = round(amount * fraction);
     if (entry.account === "Revenue" || entry.account === "Cost of Goods Sold" || isReportExpense(entry.account)) {
       ledger.push({ id: entry.id, date: day(entry.entry_date), account: entry.account, referenceType: entry.reference_type,
         reference: returned ? `Return · order #${orderMap.get(returned.order_id)?.order_number ?? "—"}` : order ? `Order #${order.order_number}` : entry.reference_type.replaceAll("_", " "),
-        location: locationName(returned?.location_id ?? order?.location_id), debit: reportNumber(entry.debit), credit: reportNumber(entry.credit), amount: round(scoped) });
+        location: locationName(order?.location_id ?? entry.location_id ?? returned?.location_id), debit: round(reportNumber(entry.debit) * fraction), credit: round(reportNumber(entry.credit) * fraction), amount: round(scoped) });
     }
     if (entry.account === "Cost of Goods Sold") {
       if (returned) itemCogs.set(returned.item_id, (itemCogs.get(returned.item_id) ?? 0) + scoped);
       else if (order) {
-        const whole = order.sales_order_lines.reduce((sum, line) => sum + reportNumber(line.quantity) * reportNumber(line.unit_cost), 0);
-        for (const line of selectedLines) { const share = whole ? reportNumber(line.quantity) * reportNumber(line.unit_cost) / whole : 0; itemCogs.set(line.item_id, (itemCogs.get(line.item_id) ?? 0) + amount * share); }
+        for (const line of selectedLines) itemCogs.set(line.item_id, (itemCogs.get(line.item_id) ?? 0) + (allocation?.get(line.item_id) ?? 0));
       }
     }
     if (entry.account === "Revenue" || entry.account === "Cost of Goods Sold") {
@@ -102,33 +123,36 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
         const booked = bookedOrderRows.get(order.id) ?? { id: order.id, orderNumber: reportNumber(order.order_number), date: day(entry.entry_date), location: locationName(order.location_id), revenue: 0, units: 0 };
         booked.revenue = round(booked.revenue + scoped); booked.units += selectedLines.reduce((sum, line) => sum + reportNumber(line.quantity), 0); bookedOrderRows.set(order.id, booked);
       }
-      const whole = order.sales_order_lines.reduce((sum, line) => sum + reportNumber(line.quantity) * reportNumber(line.unit_price), 0);
       for (const line of selectedLines) {
-        const share = whole ? reportNumber(line.quantity) * reportNumber(line.unit_price) / whole : 0;
-        addProduct(line.item_id, amount * share, salePosting(entry) ? reportNumber(line.quantity) : 0);
+        addProduct(line.item_id, allocation?.get(line.item_id) ?? 0, salePosting(entry) ? reportNumber(line.quantity) : 0);
       }
     }
   }
 
-  // Replenishment demand is independent of the product/supplier display filter.
-  // A warehouse serves the sales in its own city; it does not book retail revenue.
-  const scopedLocation = data.locations.find((location) => location.id === filters.locationId);
-  const usageLocation = (locationId: string) => scopedLocation?.location_type === "warehouse"
-    ? data.locations.find((location) => location.id === locationId)?.city === scopedLocation.city : matchesLocation(locationId);
+  // Build demand for each bin before applying display filters. A company-wide
+  // view must not reuse the whole company's demand for every individual city.
+  const demandKey = (itemId: string, locationId: string) => `${itemId}:${locationId}`;
+  const addDemand = (itemId: string, salesLocationId: string, quantity: number) => {
+    const item = itemMap.get(itemId), pickup = data.locations.find(location => location.id === salesLocationId);
+    if (!item || !pickup) return;
+    const warehouse = data.locations.find(location => location.city === pickup.city && location.location_type === "warehouse");
+    const source = item.item_type === "component" ? warehouse?.id : pickup.id;
+    if (source) { const key = demandKey(itemId, source); demand.set(key, (demand.get(key) ?? 0) + quantity); }
+    if (item.item_type === "bike" && warehouse) for (const recipe of data.bom.filter(line => line.parent_item_id === itemId)) {
+      const key = demandKey(recipe.component_item_id, warehouse.id);
+      demand.set(key, (demand.get(key) ?? 0) + quantity * reportNumber(recipe.quantity_per));
+    }
+  };
   for (const entry of data.entries) {
     if (entry.account !== "Revenue" || !entry.reference_id || !isInReportPeriod(entry.entry_date, filters)) continue;
     const returned = returnMap.get(entry.reference_id);
     if (returned) {
-      if (usageLocation(returned.location_id) && entry.reference_type === "return_revenue" && reportNumber(entry.debit) > reportNumber(entry.credit)) demand.set(returned.item_id, (demand.get(returned.item_id) ?? 0) - reportNumber(returned.quantity));
+      const original = orderMap.get(returned.order_id);
+      if (original && entry.reference_type === "return_revenue" && reportNumber(entry.debit) > reportNumber(entry.credit)) addDemand(returned.item_id, original.location_id, -reportNumber(returned.quantity));
       continue;
     }
     const order = orderMap.get(entry.reference_id);
-    if (order && salePosting(entry) && usageLocation(order.location_id)) for (const line of order.sales_order_lines) demand.set(line.item_id, (demand.get(line.item_id) ?? 0) + reportNumber(line.quantity));
-  }
-  // Current component demand includes the parent quantities sold through their stored BOM.
-  for (const line of data.bom) {
-    const parentUnits = demand.get(line.parent_item_id) ?? 0;
-    if (parentUnits) demand.set(line.component_item_id, (demand.get(line.component_item_id) ?? 0) + parentUnits * reportNumber(line.quantity_per));
+    if (order && salePosting(entry)) for (const line of order.sales_order_lines) addDemand(line.item_id, order.location_id, reportNumber(line.quantity));
   }
   const variants = data.items.filter((item) => item.item_type === "component" && item.compatible_bike_id);
   const knownFamilies = new Set(["FRAME", "WHEEL", "TIRE", "BRAKE", "DRIVE", "SEAT", "BAR"]);
@@ -136,13 +160,14 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
     variant.legacy_component_id === item.id || (item.component_family && knownFamilies.has(item.component_family) && item.sku === `PART-${item.component_family}` && variant.component_family === item.component_family)));
   const stock = data.stock.filter((row) => matchesLocation(row.location_id) && matchesItem(row.item_id)).map((row) => {
     const item = itemMap.get(row.item_id);
-    const annualDemand = Math.max(0, demand.get(row.item_id) ?? 0) / reportPeriodDays(filters) * 365;
+    const annualDemand = Math.max(0, demand.get(demandKey(row.item_id, row.location_id)) ?? 0) / reportPeriodDays(filters) * 365;
     const leadDemand = Math.ceil(annualDemand / 365 * reportNumber(item?.lead_time_days));
     const reorderPoint = Math.max(reportNumber(item?.reorder_point), leadDemand);
     const eoq = item && reportNumber(item.annual_holding_cost) > 0 ? Math.ceil(Math.sqrt(2 * annualDemand * reportNumber(item.ordering_cost) / reportNumber(item.annual_holding_cost))) : 0;
     const onOrder = data.purchaseOrders.filter((po) => po.location_id === row.location_id && !["closed", "cancelled", "received"].includes(po.status)).reduce((sum, po) => sum + po.purchase_order_lines.filter((line) => line.item_id === row.item_id).reduce((n, line) => n + Math.max(0, reportNumber(line.quantity_ordered) - reportNumber(line.quantity_received)), 0), 0);
     const emptyComponentStorefront = item?.item_type === "component" && data.locations.find((location) => location.id === row.location_id)?.location_type === "storefront" && reportNumber(row.on_hand) === 0 && reportNumber(row.reserved) === 0 && onOrder === 0;
-    const replenishmentStatus = replacedGeneric(item) ? "Legacy — use bike-specific part" : emptyComponentStorefront ? "Fulfilled from warehouse" : "Active";
+    const productionStaging = item?.item_type === "bike" && data.locations.find(location => location.id === row.location_id)?.location_type === "warehouse";
+    const replenishmentStatus = replacedGeneric(item) ? "Legacy — use bike-specific part" : emptyComponentStorefront ? "Fulfilled from warehouse" : productionStaging ? "Production staging — plan from storefront demand" : "Active";
     const replenishmentEligible = replenishmentStatus === "Active";
     const dailyDemand = annualDemand / 365;
     const daysOfSupply = dailyDemand > 0 ? Math.floor(Math.max(0, reportNumber(row.available)) / dailyDemand) : null;
@@ -170,8 +195,10 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
     let purchased = 0;
     for (const po of purchases) {
       const lines = po.purchase_order_lines.filter((line) => !filters.itemId || line.item_id === filters.itemId);
-      ordered += lines.reduce((sum, line) => sum + reportNumber(line.quantity_ordered), 0);
-      received += lines.reduce((sum, line) => sum + reportNumber(line.quantity_received), 0);
+      if (po.received_at || ["received", "closed"].includes(po.status) || po.expected_at < today) {
+        ordered += lines.reduce((sum, line) => sum + reportNumber(line.quantity_ordered), 0);
+        received += lines.reduce((sum, line) => sum + reportNumber(line.quantity_received), 0);
+      }
       const whole = po.purchase_order_lines.reduce((sum, line) => sum + reportNumber(line.quantity_ordered) * reportNumber(line.unit_cost), 0);
       const selected = lines.reduce((sum, line) => sum + reportNumber(line.quantity_ordered) * reportNumber(line.unit_cost), 0);
       const fraction = filters.itemId ? (whole ? selected / whole : 0) : 1;
@@ -182,8 +209,9 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
       // Once a PO has payment rows its actual recorded amounts determine balance.
       const balance = po.status === "closed" && !payments.length ? 0 : Math.max(0, reportNumber(po.amount) - paidAmount) * fraction;
       owed += balance; purchased += reportNumber(po.amount) * fraction;
-      const due = po.due_at ?? new Date(Date.parse(po.ordered_at) + reportNumber(supplier.payment_terms_days) * dayMs).toISOString().slice(0, 10);
-      if (balance > 0) { dueDates.push(due); if (due < today) overdue += balance; }
+      // Terms start on receipt; an unreceived PO has no invented invoice due date.
+      const due = po.due_at ?? null;
+      if (balance > 0 && due) { dueDates.push(due); if (due < today) overdue += balance; }
       const actual = po.received_at ? Math.round((Date.parse(po.received_at) - Date.parse(po.ordered_at)) / dayMs) : null;
       purchaseRows.push({ id: po.id, poNumber: reportNumber(po.po_number), status: po.status, location: locationName(po.location_id), orderedAt: day(po.ordered_at), expectedAt: day(po.expected_at), receivedAt: po.received_at ? day(po.received_at) : null,
         quotedLeadDays: reportNumber(supplier.quoted_lead_days), actualLeadDays: actual, daysLate: po.received_at ? Math.round((Date.parse(po.received_at) - Date.parse(po.expected_at)) / dayMs) : null,
@@ -194,6 +222,8 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
     const score = onTimeRate === null || fillRate === null ? null : Math.round((onTimeRate * .6 + Math.min(fillRate, 1) * .4) * 100);
     return { ...supplier, orders: purchases.length, completedOrders: receipts.length, onTimeRate, actualLeadDays: receipts.length ? actualLead / receipts.length : null, fillRate, paid: round(paid), owed: round(owed), overdue: round(overdue), nextDue: dueDates.sort()[0] ?? null, score, rating: score === null ? "No history" : score >= 90 ? "Keep" : score >= 70 ? "Watch" : "Review", purchases: purchaseRows.sort((a, b) => b.orderedAt.localeCompare(a.orderedAt)), purchased: round(purchased) };
   });
+  const provisionalOrders = [...bookedOrders].filter(id => orderMap.get(id)?.status === "confirmed" && orderMap.get(id)?.payment_status === "paid").length;
+  const workInProcessValue = round(data.workOrders.filter(work => ["released", "in_progress"].includes(work.status) && matchesLocation(work.location_id) && matchesItem(work.item_id)).reduce((sum, work) => sum + reportNumber(work.rolled_up_cost), 0));
   // Decision ratios: every input is a figure already shown elsewhere in the reports.
   const periodDays = reportPeriodDays(filters);
   const revenueRows = ledger.filter((row) => row.account === "Revenue");
@@ -225,7 +255,7 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
     daysPayable: purchasedTotal ? owedTotal / (purchasedTotal / periodDays) : null,
     unitsSold, onHandTotal, receivedPurchases: receivedPurchases.length, onTimePurchases: receivedPurchases.filter((row) => (row.daysLate ?? 0) <= 0).length, purchasedTotal, owedTotal,
   };
-  return { grossSales, returnsAmount, productProfit, ratios, revenue: round(revenue), cogs: round(cogs), expenses: round(expenses), grossProfit: round(revenue - cogs), operatingResult: round(revenue - cogs - expenses), margin: revenue ? (revenue - cogs) / revenue : null, orderCount: bookedOrders.size, products: [...productMap.values()].map((row) => ({ ...row, revenue: round(row.revenue) })).sort((a, b) => b.revenue - a.revenue), trend: [...trend.values()].sort((a, b) => a.date.localeCompare(b.date)).map((row) => ({ ...row, revenue: round(row.revenue), cogs: round(row.cogs) })), stock, inventoryValue: round(inventoryValue), lowStock: stock.filter((row) => row.low), onHand: stock.reduce((sum, row) => sum + reportNumber(row.on_hand), 0), reserved: stock.reduce((sum, row) => sum + reportNumber(row.reserved), 0), available: stock.reduce((sum, row) => sum + reportNumber(row.available), 0), turnover: inventoryValue ? cogs / inventoryValue : null, annualizedTurnover: inventoryValue ? cogs / inventoryValue * 365 / reportPeriodDays(filters) : null, periodDays: reportPeriodDays(filters), locationValues,
+  return { provisionalOrders, workInProcessValue, grossSales, returnsAmount, productProfit, ratios, revenue: round(revenue), cogs: round(cogs), expenses: round(expenses), grossProfit: round(revenue - cogs), operatingResult: round(revenue - cogs - expenses), margin: revenue ? (revenue - cogs) / revenue : null, orderCount: bookedOrders.size, products: [...productMap.values()].map((row) => ({ ...row, revenue: round(row.revenue) })).sort((a, b) => b.revenue - a.revenue), trend: [...trend.values()].sort((a, b) => a.date.localeCompare(b.date)).map((row) => ({ ...row, revenue: round(row.revenue), cogs: round(row.cogs) })), stock, inventoryValue: round(inventoryValue), lowStock: stock.filter((row) => row.low), onHand: stock.reduce((sum, row) => sum + reportNumber(row.on_hand), 0), reserved: stock.reduce((sum, row) => sum + reportNumber(row.reserved), 0), available: stock.reduce((sum, row) => sum + reportNumber(row.available), 0), turnover: inventoryValue ? cogs / inventoryValue : null, annualizedTurnover: inventoryValue ? cogs / inventoryValue * 365 / reportPeriodDays(filters) : null, periodDays: reportPeriodDays(filters), locationValues,
     ledger: ledger.sort((a, b) => b.date.localeCompare(a.date) || a.account.localeCompare(b.account)), bookedOrders: [...bookedOrderRows.values()].sort((a, b) => b.date.localeCompare(a.date) || b.orderNumber - a.orderNumber),
     itemTurnover: [...new Set([...itemCogs.keys(), ...stock.map((row) => row.item_id)])].map((itemId) => { const value = stock.filter((row) => row.item_id === itemId).reduce((sum, row) => sum + row.inventoryValue, 0); const itemCost = itemCogs.get(itemId) ?? 0; return { id: itemId, name: itemMap.get(itemId)?.name ?? "Historical product", sku: itemMap.get(itemId)?.sku ?? "—", cogs: round(itemCost), value: round(value), turnover: value ? itemCost / value : null }; }).filter((row) => row.cogs || row.value).sort((a, b) => b.cogs - a.cogs), production, supplierScores, unallocatedExpenses: round(unallocatedExpenses), companyScope };
 }

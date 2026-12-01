@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { DetailKey } from "@/src/components/report-details";
-import { buildReports, reportPeriodDays, reportsCsv, ReportFilters } from "@/src/lib/reporting";
+import { buildReports, reportPeriodDays, reportsCsv, validReportDates, ReportFilters } from "@/src/lib/reporting";
 
 type Report = ReturnType<typeof buildReports>;
 type Line = { label: string; current: number | null; prior: number | null; kind: "money" | "percent"; style?: "subtotal" | "total"; indent?: boolean; detail?: DetailKey };
@@ -12,6 +12,7 @@ const shift = (date: string, days: number) => new Date(Date.parse(`${date}T00:00
 
 // The comparison period has the same length and ends the day before the selected period starts.
 export function previousPeriod(filters: ReportFilters): ReportFilters {
+  if (!validReportDates(filters)) return { ...filters };
   const days = reportPeriodDays(filters);
   return { ...filters, from: shift(filters.from, -days), to: shift(filters.from, -1) };
 }
@@ -44,7 +45,7 @@ function change(line: Line, priorComplete = true) {
 const shareOfRevenue = (line: Line, revenue: number) => line.kind === "money" && line.current !== null && revenue ? `${(line.current / revenue * 100).toFixed(1)}%` : "";
 
 // A comparison is only fair when the stored history covers the whole prior period.
-export const priorIsComplete = (filters: ReportFilters, historyStart: string | null) => Boolean(historyStart && historyStart <= previousPeriod(filters).from);
+export const priorIsComplete = (filters: ReportFilters, historyStart: string | null) => Boolean(validReportDates(filters) && historyStart && historyStart <= previousPeriod(filters).from);
 type StatementProps = { report: Report; prior: Report; filters: ReportFilters; scope: string; historyStart: string | null; onOpen: (key: DetailKey) => void };
 
 export function IncomeStatement({ report, prior, filters, scope, historyStart, onOpen }: StatementProps) {
@@ -82,7 +83,7 @@ function PrintableStatement({ lines, report, filters, priorFilters, scope, compl
     <header><div><strong>WASATCH CYCLE WORKS</strong><span>Utah · Bicycle retail and assembly</span></div><div><h1>Income statement (Profit &amp; Loss)</h1><p>For the period {filters.from} to {filters.to} ({reportPeriodDays(filters)} days)</p><p>{complete ? `Compared with ${priorFilters.from} to ${priorFilters.to}` : "No prior-period comparison (not enough stored history)"} · {scope}</p></div></header>
     <table><thead><tr><th></th><th>This period</th><th>% of net revenue</th><th>Prior period</th><th>Change</th></tr></thead>
       <tbody>{lines.map((line) => <tr key={line.label} className={`${line.style ?? ""} ${line.indent ? "indent" : ""}`}><td>{line.label}</td><td>{showValue(line.current, line.kind)}</td><td>{shareOfRevenue(line, report.revenue)}</td><td>{complete ? showValue(line.prior, line.kind) : "—"}</td><td>{change(line, complete)}</td></tr>)}</tbody></table>
-    <footer><p>Basis: computed from posted financial entries in the Wasatch ERP. Revenue excludes sales tax. Cost of goods sold uses weighted average cost at the moment of sale. Deductions are shown in (parentheses).</p><p>Generated {new Date().toLocaleString()} · {report.ledger.length} posted entries in this period.</p></footer>
+    <footer><p>Basis: computed from posted financial entries in the Wasatch ERP. Revenue excludes sales tax. Cost of goods sold uses saved issue costs; paid online orders remain provisional until fulfillment. Deductions are shown in (parentheses).</p><p>Generated {new Date().toLocaleString()} · {report.ledger.length} posted entries in this period.</p></footer>
   </section>;
 }
 
