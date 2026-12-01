@@ -956,7 +956,7 @@ test('simple supply forecast uses paid history, updates visuals and prepares pur
   await page.setViewportSize({width:720,height:1000});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   await page.locator('.forecast-demand').screenshot({path:testInfo.outputPath('simple-forecast-mobile-chart.png')});
-  await page.getByLabel('Expected bike sales',{exact:true}).fill('');await expect(page.getByRole('alert')).toContainText('whole forecast quantity');await expect(page.locator('.forecast-part-list')).toHaveCount(0);
+  await page.getByLabel('Expected bike sales',{exact:true}).fill('');await expect(page.locator('.simple-forecast').getByRole('alert')).toContainText('whole forecast quantity');await expect(page.locator('.forecast-part-list')).toHaveCount(0);
   await page.getByRole('button',{name:'Use history estimate (8)',exact:true}).click();await expect(row).toContainText('16 needed');
   await row.getByRole('button',{name:'Review purchase',exact:false}).click();
   await expect(page.getByRole('heading',{name:'Create purchase order',exact:true})).toBeVisible();await expect(page.getByLabel('PO part for line 1')).toHaveValue(String(wheel.id));await expect(page.getByLabel('PO quantity for line 1')).toHaveValue('16');
