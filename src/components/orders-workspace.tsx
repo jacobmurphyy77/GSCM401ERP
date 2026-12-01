@@ -8,14 +8,18 @@ import { money } from "@/src/lib/storefront";
 
 export type EmployeeOrder = Omit<OrderTrackingData,"sales_order_lines"> & {
   id: string; order_number: number; customer_id?: string | null; subtotal?: number | string; discount_amount?: number | string; tax_amount?: number | string;
-  total: number | string; location_id: string;
+  total: number | string; location_id: string; is_demo_payment?: boolean; stripe_payment_intent_id?: string | null;
+  cancellation_requested_at?: string | null; cancellation_reason?: string | null; cancelled_at?: string | null; stripe_refund_id?: string | null;
   sales_order_lines?: { item_id: string; quantity: number; unit_price?: number | string; items?: {name: string; sku?: string} | null; reserved_quantity?: number; fulfilled_quantity?: number }[];
 };
 export type OrderAction = "fulfill" | "packed" | "in_transit" | "ready_for_pickup" | "collected";
+type OrderNextAction = OrderAction | "cancel";
 export type EmployeeLocation = { id: string; name: string; city: string; postal_code?: string };
-export function orderNextStep(order: EmployeeOrder): { action: OrderAction | null; label: string } {
+export function orderNextStep(order: EmployeeOrder): { action: OrderNextAction | null; label: string } {
   const view=deriveOrderTracking(order);
   if(order.status==='cancelled'||order.payment_status==='refunded')return {action:null,label:'Retain this order for history and payment review'};
+  if(order.cancellation_requested_at&&order.status!=='cancelled')return {action:'cancel',label:'Refund pending · retry cancellation'};
+  if(order.status==='confirmed'&&order.payment_status==='paid'&&order.fulfilled_at==null&&order.is_demo_payment===true&&String(order.stripe_payment_intent_id??'').startsWith('pi_')&&(order.sales_order_lines??[]).every(line=>Number(line.fulfilled_quantity??0)===0))return {action:'cancel',label:'Cancel & refund order'};
   if(order.status==='closed')return {action:null,label:order.payment_status==='paid'?'Complete — receipt, journey and returns remain available':'Closed — review stored receipt/payment information'};
   if(order.payment_status!=='paid')return {action:null,label:'Waiting for the customer to complete payment'};
   if(order.status==='placed')return {action:null,label:'Payment review — waiting for order confirmation'};
@@ -31,8 +35,8 @@ export function orderNextStep(order: EmployeeOrder): { action: OrderAction | nul
 
 type ReceiptItem={id:string;name:string;sku:string};
 type ReceiptCustomer={id:string;name:string;email:string};
-type Props={orders:EmployeeOrder[];locations:EmployeeLocation[];items:ReceiptItem[];customers:ReceiptCustomer[];search?:string;busy:boolean;focusedOrderId?:string|null;onOpen:(id:string)=>void;onAdvance:(id:string,action:OrderAction)=>Promise<unknown>;onSendReceipt:(id:string)=>Promise<unknown>};
-export function OrdersWorkspace({orders,locations,items,customers,search="",busy,focusedOrderId,onOpen,onAdvance,onSendReceipt}:Props){
+type Props={orders:EmployeeOrder[];locations:EmployeeLocation[];items:ReceiptItem[];customers:ReceiptCustomer[];search?:string;busy:boolean;focusedOrderId?:string|null;onOpen:(id:string)=>void;onAdvance:(id:string,action:OrderAction)=>Promise<unknown>;onSendReceipt:(id:string)=>Promise<unknown>;onCancel:(id:string,reason:string)=>Promise<unknown>};
+export function OrdersWorkspace({orders,locations,items,customers,search="",busy,focusedOrderId,onOpen,onAdvance,onSendReceipt,onCancel}:Props){
   const [filter,setFilter]=useState('all'),[limit,setLimit]=useState(20);
   const term=search.trim().toLowerCase();
   const searchable=(order:EmployeeOrder)=>{
@@ -53,7 +57,7 @@ export function OrdersWorkspace({orders,locations,items,customers,search="",busy
       const compact=['closed','cancelled'].includes(order.status)&&order.id!==focusedOrderId;
       return <article className={`order-work-card${compact?' is-archived':''}`} key={order.id} data-order-id={order.id}>
         <div className="order-work-summary"><div><div className="order-number-row"><button className="order-number-link" onClick={()=>onOpen(order.id)}>Order {order.order_number}</button>{order.payment_status==='unpaid'&&order.status==='placed'&&<span className="payment-pending">Payment pending</span>}</div><p>{locations.find(location=>location.id===order.location_id)?.name??'Pickup location'} · {money(order.total)}</p></div><div className="inline-actions"><span className={`order-work-status tone-${view.tone}`}>{view.title}</span>{compact&&<button className="secondary" onClick={()=>onOpen(order.id)}>View history</button>}</div></div>
-        {!compact&&<><ol className="order-mini-journey" aria-label={`Order ${order.order_number} stages`}>{view.milestones.map(step=><li key={step.key} className={`is-${step.state}`} aria-current={step.state==='current'?'step':undefined}>{step.label}</li>)}</ol><div className="order-work-next"><p><span>Next step</span>{next.label}</p><div className="inline-actions"><button className="secondary" onClick={()=>onOpen(order.id)}>Open journey & actions</button>{next.action&&<button className="primary" disabled={busy} onClick={()=>void onAdvance(order.id,next.action!)}>{next.label}</button>}</div></div></>}
+        {!compact&&<><ol className="order-mini-journey" aria-label={`Order ${order.order_number} stages`}>{view.milestones.map(step=><li key={step.key} className={`is-${step.state}`} aria-current={step.state==='current'?'step':undefined}>{step.label}</li>)}</ol><div className="order-work-next"><p><span>Next step</span>{next.label}</p><div className="inline-actions"><button className="secondary" onClick={()=>onOpen(order.id)}>Open journey & actions</button>{next.action&&next.action!=="cancel"&&<button className="primary" disabled={busy} onClick={()=>void onAdvance(order.id,next.action!)}>{next.label}</button>}{next.action==="cancel"&&<PaidOrderCancellation order={order} busy={busy} onCancel={onCancel}/>}</div></div></>}
         <OrderReceipt order={order} items={items} customer={customers.find(row=>row.id===order.customer_id)} busy={busy} onSend={()=>onSendReceipt(order.id)}/>
       </article>;
     })}</div>
@@ -71,7 +75,19 @@ function OrderReceipt({order,items,customer,busy,onSend}:{order:EmployeeOrder;it
   </div></details>;
 }
 
-export function OrderJourneyDrawer({order,locations,open,busy,feedback,onClose,onAdvance,onNavigate,children}: {order:EmployeeOrder|null;locations:EmployeeLocation[];open:boolean;busy:boolean;feedback?:string;onClose:()=>void;onAdvance:Props['onAdvance'];onNavigate:(module:'inventory'|'mrp'|'purchasing'|'production'|'shipments'|'returns')=>void;children?:ReactNode}){
+function PaidOrderCancellation({order,busy,onCancel}:{order:EmployeeOrder;busy:boolean;onCancel:Props['onCancel']}) {
+  const [open,setOpen]=useState(false),[reason,setReason]=useState("");
+  const pending=Boolean(order.cancellation_requested_at);
+  return <div className="paid-order-cancellation">
+    <button className="secondary" disabled={busy} onClick={()=>setOpen(current=>!current)}>{open?"Close cancellation":pending?"Retry cancellation & refund":"Cancel order & refund"}</button>
+    {open&&<div className="manual-adjustment-form"><p>This cancels the unpicked order and refunds {money(order.total)} through the Stripe sandbox. No real payment is returned.</p>
+      <label>Cancellation reason<input required minLength={5} maxLength={300} value={reason} onChange={event=>setReason(event.target.value)} placeholder="For example: customer changed their mind"/></label>
+      <button className="primary" disabled={busy||reason.trim().length<5} onClick={()=>void onCancel(order.id,reason.trim())}>{busy?"Processing refund…":"Confirm cancellation & refund"}</button>
+    </div>}
+  </div>;
+}
+
+export function OrderJourneyDrawer({order,locations,open,busy,feedback,onClose,onAdvance,onCancel,onNavigate,children}: {order:EmployeeOrder|null;locations:EmployeeLocation[];open:boolean;busy:boolean;feedback?:string;onClose:()=>void;onAdvance:Props['onAdvance'];onCancel:Props['onCancel'];onNavigate:(module:'inventory'|'mrp'|'purchasing'|'production'|'shipments'|'returns')=>void;children?:ReactNode}){
   const next=order?orderNextStep(order):null;
-  return <Modal title={order?`Order ${order.order_number} · journey & actions`:'Order journey'} open={open&&!!order} onClose={onClose} wide>{order&&next&&<>{feedback&&<p className="notice" role="status">{feedback}</p>}<div className="order-action-panel"><div><p className="eyebrow">KEEP THE HANDOFF MOVING</p><h3>{next.label}</h3><p>Every update is saved to the same order. This panel stays open after you advance it.</p></div>{next.action&&<button className="primary" disabled={busy} onClick={()=>void onAdvance(order.id,next.action!)}>{next.label}</button>}{order.status==='fulfilled'&&['fulfilled','packed','in_transit'].includes(deriveOrderTracking(order).phase)&&<button className="secondary" disabled={busy} onClick={()=>void onAdvance(order.id,'ready_for_pickup')}>Already at pickup store · mark ready</button>}</div>{children}<CustomerOrderTracking order={order} location={locations.find(location=>location.id===order.location_id)}/><section><h3>Order items</h3>{order.sales_order_lines?.map(line=><p key={line.item_id}>{line.items?.name??line.item_id} · {line.quantity} ordered · {line.fulfilled_quantity??0} fulfilled</p>)}</section><div className="order-related-links"><span>Continue in another workspace</span>{(['inventory','mrp','purchasing','production','shipments','returns'] as const).map(module=><button className="secondary" key={module} onClick={()=>onNavigate(module)}>{module==='shipments'?'Tracking & handoff':module==='mrp'?'MRP':module[0].toUpperCase()+module.slice(1)} →</button>)}</div></>}</Modal>;
+  return <Modal title={order?`Order ${order.order_number} · journey & actions`:'Order journey'} open={open&&!!order} onClose={onClose} wide>{order&&next&&<>{feedback&&<p className="notice" role="status">{feedback}</p>}<div className="order-action-panel"><div><p className="eyebrow">KEEP THE HANDOFF MOVING</p><h3>{next.label}</h3><p>Every update is saved to the same order. This panel stays open after you advance it.</p></div>{next.action&&next.action!=="cancel"&&<button className="primary" disabled={busy} onClick={()=>void onAdvance(order.id,next.action!)}>{next.label}</button>}{next.action==="cancel"&&<PaidOrderCancellation order={order} busy={busy} onCancel={onCancel}/>}{order.status==='fulfilled'&&['fulfilled','packed','in_transit'].includes(deriveOrderTracking(order).phase)&&<button className="secondary" disabled={busy} onClick={()=>void onAdvance(order.id,'ready_for_pickup')}>Already at pickup store · mark ready</button>}</div>{children}<CustomerOrderTracking order={order} location={locations.find(location=>location.id===order.location_id)}/><section><h3>Order items</h3>{order.sales_order_lines?.map(line=><p key={line.item_id}>{line.items?.name??line.item_id} · {line.quantity} ordered · {line.fulfilled_quantity??0} fulfilled</p>)}</section><div className="order-related-links"><span>Continue in another workspace</span>{(['inventory','mrp','purchasing','production','shipments','returns'] as const).map(module=><button className="secondary" key={module} onClick={()=>onNavigate(module)}>{module==='shipments'?'Tracking & handoff':module==='mrp'?'MRP':module[0].toUpperCase()+module.slice(1)} →</button>)}</div></>}</Modal>;
 }
