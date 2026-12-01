@@ -267,3 +267,15 @@ body:has(.store-dialog[open]) { overflow: hidden; }
 @media(max-width: 650px) { .parts-fit-controls { grid-template-columns: 1fr; padding: 16px; gap: 15px; } .parts-fit-empty h3 { font-size: 20px; } }
 
 .retail-cart-item .cart-part-fit { color: #648198; font-size: 9px; margin-top: 5px; }
+.store-stock-note { margin: 20px 5%; padding: 18px 22px; display: flex; align-items: center; justify-content: space-between; gap: 16px; background: #eef3f7; border: 1px solid #d7e2eb; border-radius: 6px; color: #3d566b; font-size: 13px; }
+.store-stock-note p { margin: 6px 0 0; line-height: 1.6; }
+.store-stock-note button, .stock-options button { border: 1px solid #b9cbd8; border-radius: 4px; background: white; color: #354f64; padding: 10px 13px; cursor: pointer; font: inherit; }
+.stock-options { padding: 17px; margin: 16px 0; background: #f2f5f8; border: 1px solid #d6e1e9; border-radius: 6px; color: #3e5669; font-size: 12px; line-height: 1.6; }
+.stock-options h4 { margin: 0 0 10px; font-size: 14px; }
+.stock-options ul { list-style: none; padding: 0; margin: 0; }
+.stock-options li { display: grid; gap: 3px; margin: 9px 0; }
+.stock-options li span { color: #6d6255; }
+.stock-store-options, .stock-option-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.stock-store-options p, .stock-store-options small { flex-basis: 100%; margin: 0; }
+.stock-options button:hover, .store-stock-note button:hover { background: #e5edf3; }
+@media(max-width:650px) { .store-stock-note { align-items: stretch; flex-direction: column; } .stock-option-actions button, .stock-store-options button { flex: 1 1 auto; } }

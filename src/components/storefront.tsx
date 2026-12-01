@@ -35,6 +35,7 @@ export default function Storefront() {
     </section>
 
     <div className="store-benefits"><span><Icon name="pin"/>Local pickup, your way</span><span><Icon name="box"/>Store availability, live</span><span><Icon name="check"/>One account. Every adventure.</span></div>
+    {shop.inventoryError&&!shop.inventoryLoading&&<div className="store-stock-note" role="status"><div><strong>Pickup availability is temporarily unavailable.</strong><p>You can browse products and save your bag while we reconnect. Stock will be checked before payment.</p></div><button onClick={()=>void shop.refreshCatalog()}>Check availability again</button></div>}
 
     <section className="store-collection store-section" id="bikes">
       <div className="collection-heading"><div><p className="store-kicker">THE COLLECTION</p><h2>Find your kind of ride.</h2></div><p>A bike for the places you’re going.<br/>A little inspiration for the places you haven’t found.</p></div>
@@ -42,8 +43,8 @@ export default function Storefront() {
         <div className="category-tabs" aria-label="Filter bike collection">{categories.map((entry) => <button key={entry} className={category === entry ? "active" : ""} aria-pressed={category === entry} onClick={() => setCategory(entry)}>{entry}</button>)}</div>
         <label className="store-picker"><Icon name="pin" size={17}/><span className="sr-only">Pickup store</span><select value={selectedLocation} onChange={(event) => setSelectedLocation(event.target.value)} disabled={!locations.length}>{locations.length ? locations.map((location) => <option key={location.id} value={location.id}>Pickup: {location.city}</option>) : <option>Loading stores…</option>}</select></label>
       </div>
-      {catalogError ? <div className="store-empty"><h3>We couldn’t load store availability.</h3><p>Please refresh before adding a bike or checking out.</p><button className="store-button" onClick={() => void shop.refreshCatalog()}>Try again</button></div>
-        : catalogLoading && !items.length ? <div className="product-loading" role="status">Loading bikes and live store availability…</div>
+      {catalogError&&<div className="store-empty"><h3>We’re reconnecting to the shop.</h3><p>Your bag is saved. Check prices and pickup availability again before payment.</p><button className="store-button" onClick={() => void shop.refreshCatalog()}>Check shop availability</button></div>}
+      {catalogLoading && !items.length ? <div className="product-loading" role="status">Loading bikes and live store availability…</div>
         : <div className="retail-product-grid">{visibleItems.map((item) => <ProductCard key={item.id} item={item} shop={shop}/>)}</div>}
       {!catalogLoading && !catalogError && !visibleItems.length && <div className="store-empty">No bikes are available in this collection yet.</div>}
       <p className="product-imagery-note">Product imagery is illustrative. Prices and availability reflect the selected store.</p>
@@ -53,7 +54,8 @@ export default function Storefront() {
       <div className="collection-heading"><div><p className="store-kicker">THE PARTS BEHIND THE RIDE</p><h2>Keep a good thing going.</h2></div><p>Shop the components used in our bike builds.<br/>Pick up at your local Wasatch store.</p></div>
       <div className="parts-collection-bar"><span>Frames, wheels, tires, and the details that bring it all together.</span><label className="store-picker"><Icon name="pin" size={17}/><span className="sr-only">Parts pickup store</span><select value={selectedLocation} onChange={(event) => setSelectedLocation(event.target.value)}>{locations.map((location) => <option key={location.id} value={location.id}>Pickup: {location.city}</option>)}</select></label></div>
       <div className="parts-fit-controls"><p className="parts-fit-help">{hasSpecificParts ? "Choose a part, then select your bike model to see its exact price and availability." : "General replacement components. Check bike fit with the store before ordering."}</p><label className="store-field">Part category<select value={selectedPartFamily} onChange={(event) => setSelectedPartFamily(event.target.value)}><option value="">All parts</option>{partFamilies.map((family) => <option key={family} value={family}>{partFamilyLabels[family]}</option>)}</select></label></div>
-      {catalogError ? <div className="store-empty"><p>Parts availability could not be loaded.</p><button className="store-button" onClick={() => void shop.refreshCatalog()}>Try again</button></div> : catalogLoading && !parts.length ? <p className="product-loading">Loading parts…</p> : !visibleParts.length ? <div className="store-empty">No parts in this category have been listed yet.</div> : <div className="retail-product-grid">{visibleParts.map((group) => <PartCard key={group.key} name={group.name} variants={group.variants} shop={shop}/>)}</div>}
+      {catalogError&&<div className="store-empty"><p>We’re checking part prices and pickup availability. Your bag is saved.</p><button className="store-button" onClick={() => void shop.refreshCatalog()}>Check part availability</button></div>}
+      {catalogLoading && !parts.length ? <p className="product-loading">Loading parts…</p> : !visibleParts.length ? !catalogError&&<div className="store-empty">No parts in this category have been listed yet.</div> : <div className="retail-product-grid">{visibleParts.map((group) => <PartCard key={group.key} name={group.name} variants={group.variants} shop={shop}/>)}</div>}
       <p className="product-imagery-note">Product imagery is illustrative. Your bag records the exact bike-specific component selected. Check a bike’s details to see its bill of materials.</p>
     </section>
 
@@ -70,10 +72,10 @@ function ProductCard({ item, shop }: { item: CatalogItem; shop: StorefrontModel 
   const view = productPresentation(item);
   const source = retailStockLocation(item, shop.store, shop.allLocations);
   const available = source ? availableStock(shop.stock, item.id, source) : 0;
-  const forSale = Number(item.sale_price) > 0 && Boolean(source);
+  const forSale = Number(item.sale_price) > 0 && Boolean(source) && !shop.catalogError;
   return <article className="retail-product">
     <button className="retail-product-image" onClick={() => shop.openProduct(item)} aria-label={`View ${item.name}`}><span className="product-category">{view.category}</span><Image src={assetPath(view.image)} alt={`${item.name} illustrative product image`} width={1200} height={800} sizes="(max-width: 600px) 100vw, (max-width: 1000px) 50vw, 33vw" unoptimized/><span className="product-view">View bike <Icon name="arrow" size={15}/></span></button>
-    <div className="retail-product-info"><div className="product-name-price"><h3><button onClick={() => shop.openProduct(item)}>{item.name}</button></h3><strong>{Number(item.sale_price) > 0 ? money(item.sale_price) : "Not available yet"}</strong></div><p>{view.caption}</p><div className={`product-availability${available > 0 ? "" : " backorder"}`}><i/>{shop.availability(item)}</div><button className="product-add" disabled={!forSale} onClick={() => shop.addToCart(item)}>{forSale ? "Add to bag" : "Not available to order"}<span aria-hidden="true">+</span></button></div>
+    <div className="retail-product-info"><div className="product-name-price"><h3><button onClick={() => shop.openProduct(item)}>{item.name}</button></h3><strong>{Number(item.sale_price) > 0 ? money(item.sale_price) : "Not available yet"}</strong></div><p>{view.caption}</p><div className={`product-availability${available > 0 ? "" : " backorder"}`}><i/>{shop.availability(item)}</div><button className="product-add" disabled={!forSale} onClick={() => shop.addToCart(item)}>{forSale ? shop.stockFor(item)===0 ? "Add as backorder" : shop.stockFor(item)===null ? "Save to bag" : "Add to bag" : "Not available to order"}<span aria-hidden="true">+</span></button></div>
   </article>;
 }
 

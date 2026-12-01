@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/lib/storefront.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { availableStock, calculateCart, isEmployeeRole, parseSavedCart, retailStockLocation, componentFamily, compatibleBikeName, productPresentation, retailParts, partCollections, partPriceLabel } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputText).toString("base64")}`);
+const { availableStock, calculateCart, isEmployeeRole, parseSavedCart, retailStockLocation, pickupStock, pickupLocationsFor, componentFamily, compatibleBikeName, productPresentation, retailParts, partCollections, partPriceLabel } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputText).toString("base64")}`);
 
 const id = "12345678-1234-1234-1234-123456789abc";
 const secondId = "87654321-4321-4321-4321-cba987654321";
@@ -62,6 +62,30 @@ test("parts use the pickup city's production warehouse while bikes use the store
   assert.equal(retailStockLocation(items[0], locations[0], locations), "store");
   assert.equal(retailStockLocation({ ...items[0], item_type: "component" }, locations[0], locations), "warehouse");
   assert.equal(retailStockLocation({ ...items[0], item_type: "component" }, { id: "slc", city: "Salt Lake City" }, locations), null);
+});
+
+test('pickup availability distinguishes confirmed zero stock from missing inventory data',()=>{
+  const location={id:'store',city:'Logan',location_type:'storefront'};
+  assert.equal(pickupStock(items[0],location,[location],[]),null);
+  assert.equal(pickupStock(items[0],location,[location],[{item_id:id,location_id:'store',on_hand:0,reserved:0}]),0);
+  assert.equal(pickupStock(items[0],location,[location],[{item_id:id,location_id:'store',on_hand:4,reserved:1}]),3);
+});
+
+test('alternative pickup stores use warehouse part stock rather than storefront part bins',()=>{
+  const locations=[{id:'logan',city:'Logan',location_type:'storefront'},{id:'lw',city:'Logan',location_type:'warehouse'},{id:'provo',city:'Provo',location_type:'storefront'},{id:'pw',city:'Provo',location_type:'warehouse'}];
+  const part={...items[1],item_type:'component'};
+  const stock=[{item_id:part.id,location_id:'logan',on_hand:100,reserved:0},{item_id:part.id,location_id:'lw',on_hand:0,reserved:0},{item_id:part.id,location_id:'pw',on_hand:5,reserved:1}];
+  assert.deepEqual(pickupLocationsFor([{item:part,quantity:4}],locations,stock).map(row=>row.id),['provo']);
+  assert.deepEqual(pickupLocationsFor([{item:part,quantity:5}],locations,stock),[]);
+});
+
+test('a bag pickup alternative must cover every item and requested quantity',()=>{
+  const locations=[{id:'store',city:'Logan',location_type:'storefront'}];
+  const stock=[{item_id:id,location_id:'store',on_hand:3,reserved:1},{item_id:secondId,location_id:'store',on_hand:1,reserved:0}];
+  assert.equal(pickupLocationsFor([{item:items[0],quantity:2},{item:items[1],quantity:1}],locations,stock).length,1);
+  assert.equal(pickupLocationsFor([{item:items[0],quantity:3},{item:items[1],quantity:1}],locations,stock).length,0);
+  assert.equal(pickupLocationsFor([{item:items[0],quantity:2},{item:items[1],quantity:2}],locations,stock).length,0);
+  assert.deepEqual(pickupLocationsFor([],locations,stock),[]);
 });
 
 test("a mixed bike-and-parts bag applies the first-order discount and tax to retail prices", () => {
