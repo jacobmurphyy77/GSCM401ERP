@@ -14,7 +14,7 @@ export type Shipment = { id: string; status: string; tracking_code: string; esti
 export type CustomerOrder = {
   checkout_channel?: string | null;
   id: string; order_number: number; status: string; payment_status: string; is_demo_payment: boolean; subtotal: number; discount_amount: number; tax_amount: number; total: number; requested_at: string; pickup?: boolean; fulfilled_at?: string | null;
-  estimated_available_at: string | null; location_id: string; discount_code: string | null; checkout_request_id: string | null; stripe_checkout_session_id: string | null; shipments: Shipment | Shipment[] | null;
+  estimated_available_at: string | null; location_id: string; discount_code: string | null; checkout_request_id: string | null; stripe_checkout_session_id: string | null; cancellation_requested_at?: string | null; shipments: Shipment | Shipment[] | null;
   sales_order_lines: { item_id: string; quantity: number; unit_price: number; reserved_quantity?: number; fulfilled_quantity?: number; items: { name: string } | null }[];
 };
 type Promotion = { code: string; percent_off: number; first_order_only: boolean };
@@ -133,7 +133,7 @@ export function useStorefront() {
     try {
     const [profile, customerOrders, paid] = await Promise.all([
       supabase.from("profiles").select("role").eq("id", userId).single(),
-      supabase.from("sales_orders").select("id,order_number,status,payment_status,is_demo_payment,subtotal,discount_amount,tax_amount,total,location_id,discount_code,checkout_request_id,checkout_channel,stripe_checkout_session_id,requested_at,fulfilled_at,pickup,estimated_available_at,sales_order_lines(item_id,quantity,unit_price,reserved_quantity,fulfilled_quantity,items(name)),shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at))").eq("created_by", userId).order("created_at", { ascending: false }).limit(100),
+      supabase.from("sales_orders").select("id,order_number,status,payment_status,is_demo_payment,subtotal,discount_amount,tax_amount,total,location_id,discount_code,checkout_request_id,checkout_channel,stripe_checkout_session_id,cancellation_requested_at,requested_at,fulfilled_at,pickup,estimated_available_at,sales_order_lines(item_id,quantity,unit_price,reserved_quantity,fulfilled_quantity,items(name)),shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at))").eq("created_by", userId).order("created_at", { ascending: false }).limit(100),
       supabase.from("sales_orders").select("id", { count: "exact", head: true }).eq("created_by", userId).eq("payment_status", "paid"),
     ]);
     if (request !== accountRequest.current) return;

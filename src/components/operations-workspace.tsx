@@ -115,6 +115,9 @@ export default function OperationsWorkspace() {
   const [lastReceipt, setLastReceipt] = useState<Row | null>(null);
   const [exchangeItem, setExchangeItem] = useState("");
   const [exchangeQuantity, setExchangeQuantity] = useState(1);
+  const [lastExchange, setLastExchange] = useState<Row | null>(null);
+  const exchangeReturnHandled = useRef(false);
+  const [pendingExchangeBalances, setPendingExchangeBalances] = useState<Row[]>([]);
   const [operationsReady, setOperationsReady] = useState(false);
   const [dispatchReady,setDispatchReady]=useState(false);
   const mutationInProgress = useRef(false);
@@ -157,7 +160,7 @@ export default function OperationsWorkspace() {
       readAllRows((from,to) => supabase.from("profiles").select("id,display_name").order("display_name").range(from,to)),
       supabase.from("inventory_by_location").select("*").order("location_name"),
       readAllRows((from,to) => supabase.from("inventory_movements").select("id,item_id,location_id,quantity_delta,reason_code,reference_type,reference_id,actor_id,created_at").order("created_at", { ascending: false }).range(from,to)),
-      readAllRows((from,to) => supabase.from("sales_orders").select("id,order_number,customer_id,status,payment_status,subtotal,total,discount_amount,tax_amount,requested_at,fulfilled_at,is_demo_payment,estimated_available_at,pickup,location_id,shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at)),sales_order_lines(item_id,quantity,unit_price,reserved_quantity,fulfilled_quantity,items(name,sku))").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("sales_orders").select("id,order_number,customer_id,status,payment_status,subtotal,total,discount_amount,tax_amount,requested_at,fulfilled_at,is_demo_payment,stripe_payment_intent_id,cancellation_requested_at,cancellation_reason,cancelled_at,stripe_refund_id,estimated_available_at,pickup,location_id,shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at)),sales_order_lines(item_id,quantity,unit_price,reserved_quantity,fulfilled_quantity,items(name,sku))").order("created_at", { ascending: false }).range(from,to)),
       supabase.from("mrp_four_weeks").select("*", { count: "exact" }).order("order_by_date"),
       supabase.from("supplier_scorecard").select("*", { count: "exact" }),
       supabase.from("suppliers").select("id,name").eq("active", true).order("name"),
@@ -167,7 +170,7 @@ export default function OperationsWorkspace() {
       readAllRows((from,to) => supabase.from("shipments").select("id,order_id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at),sales_orders(order_number)").order("updated_at", { ascending: false }).range(from,to)),
       supabase.from("discounts").select("percent_off").eq("code", "WRIGHTISCOOL").eq("active", true).maybeSingle(),
       readAllRows((from,to)=>supabase.from("purchase_order_dispatches").select("id,purchase_order_id,recorded_at").order("recorded_at").range(from,to)),
-      supabase.from("exchange_records").select("id",{head:true}).limit(0),
+      supabase.from("exchange_records").select("id,original_order_id,replacement_order_id,refund_amount,replacement_total,balance_due,balance_payment_status,created_at").eq("balance_payment_status","unpaid").gt("balance_due",0).order("created_at",{ascending:false}),
       supabase.rpc("fulfillment_snapshot"),
     ]);
     if(version!==refreshVersion.current)return;
@@ -223,6 +226,7 @@ export default function OperationsWorkspace() {
     })));
     if (discountResult.data) setPromoPercent(Number(discountResult.data.percent_off));
     setOperationsReady(!readiness.error);
+    if (readiness.data) setPendingExchangeBalances(readiness.data as Row[]);
     } catch (failure) { if(version===refreshVersion.current){setWorkspaceLoadError(failure instanceof Error?failure.message:"Workspace data could not refresh. Your saved transactions have not been undone.");setSupplyError('The live supply check could not refresh. Use Refresh to retry.');} }
     finally {if(version===refreshVersion.current)setRefreshing(false);}
   }, [supabase]);
@@ -455,6 +459,19 @@ export default function OperationsWorkspace() {
     } finally { await refresh(); }
   }
 
+  async function cancelPaidOrder(orderId:string,reason:string){
+    const {data,error}=await supabase.functions.invoke("cancel-paid-order",{body:{order_id:orderId,reason}});
+    if(error){
+      let message="The cancellation could not be confirmed. The order is on hold; retry the cancellation from its journey.";
+      if(error.context instanceof Response){try{const failure=await error.context.json();message=failure.error??failure.message??message;}catch{/* Keep the safe fallback. */}}
+      throw new Error(message);
+    }
+    if(data?.pending){setNotice(data.message??"Stripe is processing the refund. The order is on hold until it completes.");await refresh();return;}
+    if(!data?.cancelled)throw new Error(data?.error??"The cancellation could not be confirmed. Refresh the order before trying again.");
+    setNotice(data.already_refunded?"Order "+data.order_number+" is already cancelled and refunded.":"Order "+data.order_number+" cancelled. Stripe sandbox refund: "+money(data.refund_amount)+".");
+    await refresh();
+  }
+
   async function sendOrderReceipt(orderId:string){
     setNotice("");
     const {data,error}=await supabase.functions.invoke("send-order-receipt",{body:{order_id:orderId}});
@@ -471,9 +488,60 @@ export default function OperationsWorkspace() {
     if (!returnOrder || !returnItem || !exchangeItem) return setNotice("Select the original order, returned item, and replacement product.");
     setBusy(true);
     const {data,error} = await supabase.rpc("exchange_sales_order", {p_order_id:returnOrder,p_item_id:returnItem,p_location_id:selectedLocation,p_quantity:returnQuantity,p_reason_code:returnReason,p_replacement_item_id:exchangeItem,p_replacement_quantity:exchangeQuantity,p_disposition:"restock"});
-    setBusy(false);setNotice(error?.message ?? `Exchange recorded. Return credit ${money(data?.refund_amount)}, replacement ${money(data?.replacement_total)}, balance ${money(data?.balance_due)}.`);
-    if(!error) await refresh();
+    setBusy(false);
+    if (error) { setNotice(error.message); return; }
+    const saved = { ...data, balance_payment_status: Number(data?.balance_due)>0 ? "unpaid" : Number(data?.balance_due)<0 ? "refund_due" : "not_due" };
+    setLastExchange(saved);
+    setNotice(`Exchange recorded. Return credit ${money(data?.refund_amount)}, replacement ${money(data?.replacement_total)}, balance ${money(data?.balance_due)}.`);
+    await refresh();
   }
+
+  async function collectExchangeBalance(exchangeId: string) {
+    setBusy(true);
+    const { data, error } = await supabase.functions.invoke("exchange-balance-checkout", { body: { action: "create", exchange_id: exchangeId } });
+    setBusy(false);
+    if (error || data?.error) { setNotice(data?.error ?? error?.message ?? "Could not start exchange payment."); return; }
+    if (data?.paid) {
+      setLastExchange((current) => current?.id === exchangeId ? { ...current, balance_payment_status: "paid" } : current);
+      setNotice("Exchange balance is already paid.");
+      await refresh();
+      return;
+    }
+    if (typeof data?.url !== "string" || !/^https:\/\/checkout\.stripe\.com\//.test(data.url)) {
+      setNotice("Stripe did not return a valid checkout link.");
+      return;
+    }
+    window.location.assign(data.url);
+  }
+
+  useEffect(() => {
+    if (!isStaff || exchangeReturnHandled.current) return;
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get("exchange_payment");
+    if (!result) return;
+    exchangeReturnHandled.current = true;
+    const exchangeId = url.searchParams.get("exchange_id") ?? "";
+    const sessionId = url.searchParams.get("session_id") ?? "";
+    const action = result === "success" ? "verify" : "cancel";
+    void (async () => {
+      const { data, error } = await supabase.functions.invoke("exchange-balance-checkout", {
+        body: { action, exchange_id: exchangeId, session_id: sessionId },
+      });
+      if (error || data?.error) setNotice(data?.error ?? error?.message ?? "Exchange payment could not be checked.");
+      else if (data?.paid) setNotice("Exchange payment received and linked to the exchange.");
+      else if (data?.cancelled) setNotice("Checkout was cancelled. The balance is still due; you can retry payment here.");
+      else setNotice("Payment is not confirmed yet. Check the exchange status before retrying.");
+      if (exchangeId) {
+        const { data: exchange } = await supabase.from("exchange_records")
+          .select("id,refund_amount,replacement_total,balance_due,balance_payment_status,stripe_payment_intent_id,balance_paid_at")
+          .eq("id", exchangeId).maybeSingle();
+        if (exchange) setLastExchange(exchange as Row);
+      }
+      for (const key of ["exchange_payment", "exchange_id", "session_id"]) url.searchParams.delete(key);
+      window.history.replaceState(null, "", url.toString());
+      await refresh();
+    })();
+  }, [isStaff, refresh, supabase]);
 
   function selectInventoryBarcode(value: string) {
     const item=findBarcodeItem(items,value);
@@ -535,9 +603,11 @@ export default function OperationsWorkspace() {
             </div>
           </>}
           {module === "receiving" && <ReceivingWorkspace employeeId={session.user.id} orders={purchaseOrders.filter(matches)} items={items} locations={locations} suppliers={supplierChoices} employees={employeeProfiles} busy={busy} onReceive={(orderId,lines,requestId)=>runMutation(()=>receivePurchaseDelivery(orderId,lines,requestId))} onView={setDocumentOrderId}/>}
-          {module === "orders" && <OrdersWorkspace focusedOrderId={activeOrderId} orders={orders.filter(row=>!focusRecord||[row.id,row.order_id].includes(focusRecord)) as unknown as EmployeeOrder[]} locations={locations} items={items} customers={customers} search={search} busy={busy} onOpen={openOrderJourney} onAdvance={(id,action)=>runMutation(()=>advanceOrder(id,action))} onSendReceipt={(id)=>runMutation(()=>sendOrderReceipt(id))}/>}
+          {module === "orders" && <OrdersWorkspace focusedOrderId={activeOrderId} orders={orders.filter(row=>!focusRecord||[row.id,row.order_id].includes(focusRecord)) as unknown as EmployeeOrder[]} locations={locations} items={items} customers={customers} search={search} busy={busy} onOpen={openOrderJourney} onAdvance={(id,action)=>runMutation(()=>advanceOrder(id,action))} onSendReceipt={(id)=>runMutation(()=>sendOrderReceipt(id))} onCancel={(id,reason)=>runMutation(()=>cancelPaidOrder(id,reason))}/>}
           {module === "returns" && <>
-            <div className="split-grid"><section className="panel"><h2>Process return or exchange</h2><p className="muted">Select a fulfilled sale, returned item, disposition, and reason code. This records the ERP return; card refunds and exchange balances are settled separately with the payment provider.</p><label>Original order<select value={returnOrder} onChange={(e)=>{setReturnOrder(e.target.value);setReturnItem("");}}><option value="">Select an order</option>{fulfilledOrders.map((order)=><option key={String(order.id)} value={String(order.id)}>Order {String(order.order_number)} · {money(order.total)}</option>)}</select></label><label>Item<select value={returnItem} onChange={(e)=>setReturnItem(e.target.value)}><option value="">Select an item</option>{returnLines.map((line)=><option key={String(line.item_id)} value={String(line.item_id)}>{String((line.items as {name?:string}|null)?.name??itemName(line.item_id))} · sold {String(line.fulfilled_quantity??line.quantity)}</option>)}</select></label><label>Quantity<input type="number" min="1" value={returnQuantity} onChange={(e)=>setReturnQuantity(Number(e.target.value))} /></label><label>Reason code<input value={returnReason} onChange={(e)=>setReturnReason(e.target.value.toUpperCase().replaceAll(" ","_"))} /></label><label>Disposition<select value={returnDisposition} onChange={(e)=>setReturnDisposition(e.target.value)}><option value="restock">Restock</option><option value="quarantine">Quarantine</option><option value="scrap">Scrap</option><option value="exchange" disabled={!operationsReady}>Exchange</option></select></label><button className="primary" disabled={busy||!returnOrder||!returnItem||returnDisposition==="exchange"} onClick={()=>void runMutation(processReturn)}>Record return</button>{returnDisposition==="exchange" && <><label>Replacement product<select value={exchangeItem} onChange={(e)=>setExchangeItem(e.target.value)}><option value="">Select a replacement</option>{retailItems.map((item)=><option key={item.id} value={item.id}>{item.name} · {money(item.sale_price)}</option>)}</select></label><label>Replacement quantity<input type="number" min="1" value={exchangeQuantity} onChange={(e)=>setExchangeQuantity(Number(e.target.value))}/></label><button className="primary" disabled={busy||!returnOrder||!returnItem||!exchangeItem} onClick={()=>void runMutation(exchangeSale)}>Complete exchange</button></>}</section><section className="panel"><h2>Recent returns</h2><Rows rows={returns} columns={[["order_number","Order"],["item_name","Item"],["quantity","Qty"],["reason_code","Reason"],["disposition","Disposition"],["refund_amount","Refund"]]} moneyColumns={["refund_amount"]} /></section></div>
+            {pendingExchangeBalances.length > 0 && <section className="panel"><h2>Exchange balances to collect</h2><p className="muted">These exchanges already have their replacement sale and inventory changes recorded. Collect only the difference shown.</p>{pendingExchangeBalances.map((exchange)=><div className="record-row" key={String(exchange.id)}><div><strong>Order {String((orders.find((row)=>row.id===exchange.original_order_id)?.order_number) ?? String(exchange.original_order_id).slice(0,8))}</strong><span>Balance due {money(exchange.balance_due)}</span></div><button className="secondary" disabled={busy} onClick={()=>void collectExchangeBalance(String(exchange.id))}>{busy ? "Opening checkout…" : `Collect ${money(exchange.balance_due)}`}</button></div>)}</section>}
+            <div className="split-grid"><section className="panel"><h2>Process return or exchange</h2><p className="muted">Select a fulfilled sale, returned item, disposition, and reason code. This records the ERP return; card refunds and exchange balances are settled separately with the payment provider.</p><label>Original order<select value={returnOrder} onChange={(e)=>{setReturnOrder(e.target.value);setReturnItem("");}}><option value="">Select an order</option>{fulfilledOrders.map((order)=><option key={String(order.id)} value={String(order.id)}>Order {String(order.order_number)} · {money(order.total)}</option>)}</select></label><label>Item<select value={returnItem} onChange={(e)=>setReturnItem(e.target.value)}><option value="">Select an item</option>{returnLines.map((line)=><option key={String(line.item_id)} value={String(line.item_id)}>{String((line.items as {name?:string}|null)?.name??itemName(line.item_id))} · sold {String(line.fulfilled_quantity??line.quantity)}</option>)}</select></label><label>Quantity<input type="number" min="1" value={returnQuantity} onChange={(e)=>setReturnQuantity(Number(e.target.value))} /></label><label>Reason code<input value={returnReason} onChange={(e)=>setReturnReason(e.target.value.toUpperCase().replaceAll(" ","_"))} /></label><label>Disposition<select value={returnDisposition} onChange={(e)=>setReturnDisposition(e.target.value)}><option value="restock">Restock</option><option value="quarantine">Quarantine</option><option value="scrap">Scrap</option><option value="exchange" disabled={!operationsReady}>Exchange</option></select></label><button className="primary" disabled={busy||!returnOrder||!returnItem||returnDisposition==="exchange"} onClick={()=>void runMutation(processReturn)}>Record return</button>{returnDisposition==="exchange" && <><label>Replacement product<select value={exchangeItem} onChange={(e)=>setExchangeItem(e.target.value)}><option value="">Select a replacement</option>{retailItems.map((item)=><option key={item.id} value={item.id}>{item.name} · {money(item.sale_price)}</option>)}</select></label><label>Replacement quantity<input type="number" min="1" value={exchangeQuantity} onChange={(e)=>setExchangeQuantity(Number(e.target.value))}/></label><button className="primary" disabled={busy||!returnOrder||!returnItem||!exchangeItem} onClick={()=>void runMutation(exchangeSale)}>Complete exchange</button></>}
+              {lastExchange && <div className="record-row exchange-balance-row"><div><strong>Exchange balance: {money(lastExchange.balance_due)}</strong><span>{lastExchange.balance_payment_status==="paid" ? "Paid through Stripe" : lastExchange.balance_payment_status==="refund_due" ? "Customer refund due; process the refund separately" : lastExchange.balance_payment_status==="not_due" ? "No additional payment due" : "Customer owes this difference"}</span></div>{Number(lastExchange.balance_due)>0 && lastExchange.balance_payment_status!=="paid" && <button className="secondary" disabled={busy} onClick={()=>void collectExchangeBalance(String(lastExchange.id))}>{busy ? "Opening checkout…" : `Collect ${money(lastExchange.balance_due)}`}</button>}</div>}</section><section className="panel"><h2>Recent returns</h2><Rows rows={returns} columns={[["order_number","Order"],["item_name","Item"],["quantity","Qty"],["reason_code","Reason"],["disposition","Disposition"],["refund_amount","Refund"]]} moneyColumns={["refund_amount"]} /></section></div>
           </>}
           {module === "mrp" && <section className="panel"><h2>Four-week material requirements</h2><p className="muted">Paid demand is netted against reservations, finished bikes and active builds before exploding the BOM. Weekly component balances include scheduled PO receipts; suggested quantities are planned purchases, not stock already received.</p><Rows rows={mrp.filter(matches)} columns={[["requirement_date","Week of"],["location_name","Warehouse"],["parent_item","Source"],["component_item","Part"],["gross_requirement","Gross need"],["on_hand","Projected opening"],["open_purchase_quantity","Scheduled PO"],["suggested_order_quantity","Net to buy"],["projected_available","Projected closing"],["overdue_purchase_quantity","Overdue PO units"],["order_by_date","Order by"]]} />{mrp.filter(matches).filter((row)=>Number(row.suggested_order_quantity)>0).map((row,index)=><div className="record-row" key={`${row.component_item_id}-${row.requirement_date}-${index}`}><div><strong>{String(row.component_item)}</strong><span>{String(row.suggested_order_quantity)} required · order by {String(row.order_by_date)}</span></div><button className="secondary" onClick={()=>purchaseFromPlan(row)}>Prepare purchase order</button></div>)}</section>}
           {module === "supply-lab" && <SupplyForecast dataReady={!!workspaceUpdatedAt} snapshot={supplySnapshot} orders={orders as unknown as ForecastOrder[]} error={supplyError || workspaceLoadError} onRefresh={() => void refresh()} refreshing={refreshing} onPlanAction={reviewSupplyAction}/>}
@@ -563,7 +633,7 @@ export default function OperationsWorkspace() {
 
       </section>
       <PurchaseOrderDocument supabase={supabase} orderId={documentOrderId} onClose={()=>setDocumentOrderId(null)} onRecorded={refresh}/>
-      <OrderJourneyDrawer feedback={notice} order={activeOrder} locations={locations} open={orderJourneyOpen} busy={busy} onClose={()=>setOrderJourneyOpen(false)} onAdvance={(id,action)=>runMutation(()=>advanceOrder(id,action))} onNavigate={module=>{setOrderJourneyOpen(false);if(module==="returns"&&activeOrder)setReturnOrder(activeOrder.id);goTo(module,module==="shipments"?activeOrder?.id:undefined);}}>{activeOrder && <ConnectedOrderSupply order={activeOrder} snapshot={supplySnapshot} error={supplyError} onPlanAction={reviewSupplyAction} onNavigate={(module,recordId) => { setOrderJourneyOpen(false); goTo(module,recordId); }}/>}</OrderJourneyDrawer>
+      <OrderJourneyDrawer feedback={notice} order={activeOrder} locations={locations} open={orderJourneyOpen} busy={busy} onClose={()=>setOrderJourneyOpen(false)} onAdvance={(id,action)=>runMutation(()=>advanceOrder(id,action))} onCancel={(id,reason)=>runMutation(()=>cancelPaidOrder(id,reason))} onNavigate={module=>{setOrderJourneyOpen(false);if(module==="returns"&&activeOrder)setReturnOrder(activeOrder.id);goTo(module,module==="shipments"?activeOrder?.id:undefined);}}>{activeOrder && <ConnectedOrderSupply order={activeOrder} snapshot={supplySnapshot} error={supplyError} onPlanAction={reviewSupplyAction} onNavigate={(module,recordId) => { setOrderJourneyOpen(false); goTo(module,recordId); }}/>}</OrderJourneyDrawer>
     </main>
   );
 }

@@ -16,6 +16,8 @@ Disable the platform's **Verify JWT with legacy secret** setting for this functi
 
 It reuses existing Supabase secrets `STRIPE_SECRET_KEY` and `APP_URL`; platform-provided Supabase keys remain server-side. `STRIPE_SECRET_KEY` must be a sandbox secret beginning `sk_test_`. No new keys should be pasted into chat or committed to GitHub. `APP_URL` must remain the existing HTTPS app root, including `/GSCM401ERP/` when hosted on GitHub Pages.
 
+Also deploy the new `exchange-balance-checkout` function from [its generated single-file copy](../supabase/dashboard-deploy/exchange-balance-checkout.ts) with **Verify JWT with legacy secret** disabled, and update the existing `stripe-webhook` function from [its generated copy](../supabase/dashboard-deploy/stripe-webhook.ts). Both use the existing sandbox key and app URL. Keep the Stripe webhook endpoint URL, signing secret, and event subscriptions.
+
 If a maintainer already uses an authenticated Supabase CLI checkout, the equivalent deployment is:
 
 ```sh
@@ -24,7 +26,7 @@ supabase functions deploy pos-checkout --project-ref skfmrqrsmnsmoniyuzdq --no-v
 
 ## 2. Apply the additive database migration
 
-Open Supabase SQL Editor, create a new query, paste the complete [complete audited ERP upgrade](../supabase/rollout/20261201_erp_upgrade.sql), and run it once. The result should say **ERP release ready**. Do not rerun foundation seeds or reset the project.
+Open Supabase SQL Editor, create a new query, paste the complete [complete audited ERP upgrade](../supabase/rollout/20261201_erp_upgrade.sql), and run it once. The result should say **ERP release ready**. Then run migrations 202612010012_paid_order_cancellation.sql and 202612010013_exchange_balance_payments.sql from the repository in that order before publishing the frontend. Do not rerun foundation seeds or reset the project.
 
 This adds an optional order-channel field, staff-only POS preparation, and server-only verified posting. It reserves all units before opening payment and rejects shortages. The existing webhook's `confirm_test_checkout` entry point now routes POS orders into immediate stock fulfillment and POS financial posting; existing online orders retain their original flow. Payment amount, USD currency, sandbox session binding and retry identity are validated.
 
