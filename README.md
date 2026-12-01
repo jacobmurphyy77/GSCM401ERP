@@ -85,3 +85,7 @@ The complete upgrade in [the current release guide](docs/ERP-RELEASE.md) include
 ### Supply forecast
 
 **Employee workspace → Supply forecast** shows one bike and pickup location at a time. It estimates the next 2, 4 or 8 weeks from eight complete weeks of paid orders, and lets the team enter an adjusted sales quantity. Three visuals explain historical versus forecast demand, finished-stock/build coverage, and component shortages. Review purchase, production or transfer drafts through the existing ERP workflows. Forecasting itself makes no inventory or order changes. The former `/supply-chain/` link now opens the authenticated employee forecast. See [the forecast guide](docs/SUPPLY-FORECAST.md).
+
+### Phone-to-laptop barcode scanning
+
+Choose **Scan with phone** in POS, inventory scanning or a Receiving PO. Scan the laptop's temporary QR using the phone's Camera app, then scan printed product labels on the phone. Accepted values appear in the paired laptop workspace; business posting remains there. The encrypted, temporary connection uses the existing Supabase Realtime service and needs no new database setup. See [the phone scanner guide](docs/PHONE-SCANNER.md).

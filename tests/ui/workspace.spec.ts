@@ -1,5 +1,7 @@
 import { test, expect, Page, Route } from "@playwright/test";
 import fixture from "./fixtures.json";
+import { phoneRelay } from "./phone-relay";
+import { BinaryBitmap, DecodeHintType, HybridBinarizer, QRCodeReader, RGBLuminanceSource } from "@zxing/library";
 
 // Local-only UI contract fixtures. Never use a production user/session or write to Supabase.
 type Row = Record<string, unknown>;
@@ -976,4 +978,62 @@ test('a failed first sales-history read never becomes a zero-demand forecast and
   await expect(page.getByLabel('Expected bike sales',{exact:true})).toHaveCount(0);await expect(page.locator('.forecast-summary')).toHaveCount(0);
   workflow.failOrders=false;await page.getByRole('button',{name:'Refresh data',exact:true}).click();
   await expect(page.getByLabel('Expected bike sales',{exact:true})).toBeVisible();expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});
+
+
+async function phoneLink(page:Page){
+  const qr=page.getByRole('img',{name:'QR code to connect your phone scanner',exact:true});await expect(qr).toBeVisible();
+  const pixels=await qr.evaluate(async element=>{
+    const source=new XMLSerializer().serializeToString(element),image=new Image(),url=URL.createObjectURL(new Blob([source],{type:'image/svg+xml'}));
+    // This is an isolated, aligned QR, not a camera scene. Integral scaling and pure
+    // decoding test the actual SVG payload without the detector's finder heuristics.
+    const size=(element as SVGSVGElement).viewBox.baseVal.width*8;
+    image.src=url;await image.decode();const canvas=document.createElement('canvas');canvas.width=size;canvas.height=size;const ctx=canvas.getContext('2d')!;ctx.imageSmoothingEnabled=false;ctx.fillStyle='white';ctx.fillRect(0,0,size,size);ctx.drawImage(image,0,0,size,size);URL.revokeObjectURL(url);
+    const rgba=ctx.getImageData(0,0,size,size).data;return {size,gray:Array.from({length:size*size},(_,i)=>rgba[i*4])};
+  });
+  const value=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(Uint8ClampedArray.from(pixels.gray),pixels.size,pixels.size))),new Map([[DecodeHintType.PURE_BARCODE,true]])).getText();
+  const link=new URL(value);expect(link.pathname).toBe('/GSCM401ERP/phone-scanner/');expect(link.search).toBe('');expect(link.hash).toContain('room=');return value;
+}
+async function sendPhoneBarcode(page:Page,value:string){await page.getByLabel('Printed barcode or SKU',{exact:true}).fill(value);await page.getByRole('button',{name:'Use barcode',exact:true}).click();}
+
+test('phone QR pairing decodes a camera label into POS, safely retries a lost ack, rejects another phone and disconnects',async({page,browser},testInfo)=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]},relay=phoneRelay();
+  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
+  const unexpected=await employee(page,undefined,workflow);await relay.attach(page);
+  const bike=tables.items.find(row=>row.sku==='BIKE-STREET')!;
+  await page.getByRole('button',{name:'Barcode labels',exact:true}).click();await page.getByRole('button',{name:'Print barcode labels',exact:true}).click();
+  const labels=page.getByRole('dialog',{name:'Product barcode labels'}),svg=await labels.getByRole('img',{name:`Barcode ${bike.barcode}`,exact:true}).evaluate(e=>new XMLSerializer().serializeToString(e));
+  await labels.getByRole('button',{name:/^Close /}).click();await page.getByRole('button',{name:'Point of sale',exact:true}).click();await page.getByRole('button',{name:'Scan with phone',exact:true}).click();
+  const link=await phoneLink(page);await page.getByRole('dialog',{name:'Scan with your phone'}).screenshot({path:testInfo.outputPath('phone-pair-qr.png')});
+  const context=await browser.newContext({viewport:{width:390,height:844}}),phone=await context.newPage();phone.on('pageerror',e=>errors.push(e.message));const phoneUnexpected=await setup(phone,false);await relay.attach(phone);await phone.goto(link);
+  await expect(page.getByRole('button',{name:'Phone connected',exact:true})).toBeVisible();await expect(phone.getByRole('heading',{name:'Scan to add to sale',exact:true})).toBeVisible();expect(new URL(phone.url()).hash).toBe('');
+  await phone.evaluate(async source=>{
+    const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;const ctx=canvas.getContext('2d')!,picture=new Image(),url=URL.createObjectURL(new Blob([source],{type:'image/svg+xml'}));picture.src=url;await picture.decode();URL.revokeObjectURL(url);
+    const draw=()=>{ctx.fillStyle='white';ctx.fillRect(0,0,1280,720);ctx.drawImage(picture,(1280-picture.width*3)/2,(720-picture.height*3)/2,picture.width*3,picture.height*3)};draw();
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{const stream=canvas.captureStream(10);(window as Window&{phoneTestStream?:MediaStream}).phoneTestStream=stream;const timer=setInterval(draw,100);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;}});
+  },svg);
+  await phone.getByRole('button',{name:'Start camera',exact:true}).click();await expect(page.locator('.cart-row b')).toHaveText('1');await expect(phone.getByText(`Accepted ${bike.barcode} on the laptop.`,{exact:true})).toBeVisible();
+  expect(await phone.evaluate(()=>(window as Window&{phoneTestStream?:MediaStream}).phoneTestStream?.getTracks().every(t=>t.readyState==='ended'))).toBe(true);
+  relay.dropTo(phone,true);await sendPhoneBarcode(phone,String(bike.barcode));await expect(page.locator('.cart-row b')).toHaveText('2');
+  await expect(phone.getByRole('button',{name:'Retry same scan',exact:true})).toBeEnabled({timeout:10000});relay.dropTo(phone,false);await phone.getByRole('button',{name:'Retry same scan',exact:true}).click();await expect(phone.locator('.phone-pending-scan')).toHaveCount(0);await expect(page.locator('.cart-row b')).toHaveText('2');
+  const otherContext=await browser.newContext(),other=await otherContext.newPage();await setup(other,false);await relay.attach(other);await other.goto(link);await expect(other.getByRole('heading',{name:'Pairing ended',exact:true})).toBeVisible();await expect(other.getByRole('status')).toContainText('Another phone is already paired');
+  await sendPhoneBarcode(phone,'200000000007');await expect(phone.locator('.phone-scanner-card').getByRole('alert')).toContainText('inventory-only');await expect(page.locator('.cart-row b')).toHaveText('2');
+  await phone.screenshot({path:testInfo.outputPath('phone-scanner-mobile.png'),fullPage:true});expect(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  await page.getByRole('button',{name:'Disconnect phone',exact:true}).click();await expect(phone.getByRole('heading',{name:'Pairing ended',exact:true})).toBeVisible();await expect(phone.getByRole('button',{name:'Start camera',exact:true})).toHaveCount(0);
+  expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);expect(phoneUnexpected).toEqual([]);expect(errors).toEqual([]);await otherContext.close();await context.close();
+});
+
+test('phone receiving scans fill one PO draft and stop when the employee leaves that workspace',async({page,browser})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]},relay=phoneRelay(),stock=structuredClone(tables.inventory),po=tables.purchase_orders[0],line=(po.purchase_order_lines as Row[])[0],item=tables.items.find(i=>i.id===line.item_id)!;
+  line.quantity_received=0;line.quantity_ordered=5;po.status='sent';
+  const unexpected=await employee(page,undefined,workflow);await relay.attach(page);await page.getByRole('button',{name:'Receiving',exact:true}).click();const card=page.locator('details.receiving-order',{hasText:`PO-${po.po_number}`});await card.getByRole('button',{name:'Scan with phone',exact:true}).click();const link=await phoneLink(page);
+  const context=await browser.newContext({viewport:{width:390,height:844}}),phone=await context.newPage();const phoneUnexpected=await setup(phone,false);await relay.attach(phone);await phone.goto(link);await expect(phone.getByRole('heading',{name:`Scan to receive · PO-${po.po_number}`,exact:true})).toBeVisible();
+  await sendPhoneBarcode(phone,String(item.barcode));await expect(card.getByLabel(`Received now for ${item.name}`)).toHaveValue('1');await expect(phone.getByRole('button',{name:'Use barcode',exact:true})).toBeDisabled();
+  await phone.getByLabel('Printed barcode or SKU',{exact:true}).fill(String(item.barcode));await phone.getByRole('button',{name:'Use barcode',exact:true}).click();await expect(card.getByLabel(`Received now for ${item.name}`)).toHaveValue('2');
+  await expect(card.getByRole('button',{name:'Post confirmed receipt',exact:true})).toBeDisabled();expect(tables.inventory).toEqual(stock);expect(workflow.mutations).toEqual([]);
+  await page.getByRole('button',{name:'Inventory',exact:true}).click();await expect(phone.getByRole('heading',{name:'Pairing ended',exact:true})).toBeVisible();expect(unexpected).toEqual([]);expect(phoneUnexpected).toEqual([]);await context.close();
+});
+
+test('expired or missing phone QR links do not open a camera or expose the employee workspace',async({page})=>{
+  await setup(page,false);await page.goto('/GSCM401ERP/phone-scanner/');await expect(page.getByRole('heading',{name:'Pairing ended',exact:true})).toBeVisible();await expect(page.getByRole('status')).toContainText('missing or expired');await expect(page.getByRole('button',{name:'Start camera',exact:true})).toHaveCount(0);await expect(page.getByRole('navigation',{name:'ERP modules'})).toHaveCount(0);
 });
