@@ -168,6 +168,10 @@
 .production-limiting-label { color:#547a94!important; font-weight:600; }
 .production-parts-panel { min-width:0; }
 .production-parts-panel>.table-scroll { max-width:100%; }
+.pos-stock-warning { padding:12px 14px; border-left:3px solid #b58c61; background:#fff8ee; color:#865d36; font-size:12px; line-height:1.7; }
+.pos-product-stock { color:#537563!important; line-height:1.6; }
+.pos-stock-unready { color:#976544!important; line-height:1.6; }
+.product-card:disabled { cursor:not-allowed; background:#f6f7f8; }
 .production-orders-section>.panel-heading { align-items:center; }
 .production-order-card { margin-top:16px; border:1px solid #dce6ec; box-shadow:none; }
 .production-order-card>header { display:flex; justify-content:space-between; gap:22px; align-items:flex-start; flex-wrap:wrap; }
@@ -199,3 +203,8 @@
 .work-note-entry { display:grid; grid-template-columns:1fr auto; gap:10px; align-items:end; }
 .work-note-entry textarea { min-height:70px; }
 @media(max-width:760px){.work-order-metrics{grid-template-columns:1fr}.work-elapsed{min-width:100%}.work-note-entry{grid-template-columns:1fr}}
+
+.pos-cart-panel { min-width:0;max-width:100%; }
+.inventory-sale-figures td { white-space:normal;line-height:1.9;color:#4d677a; }
+.inventory-sale-figures small { display:block;font-size:10px;color:#7a8c99; }
+.inventory-sale-figures b { color:#2e526c; }

@@ -17,6 +17,7 @@ export type OrderTrackingData = {
   estimated_available_at?: string | null;
   pickup?: boolean;
   is_demo_payment?: boolean;
+  counter_sale_completed?: boolean;
   sales_order_lines?: { quantity: number | string; reserved_quantity?: number | string | null; fulfilled_quantity?: number | string | null }[] | null;
   shipments?: TrackingShipment | TrackingShipment[] | null;
 };
@@ -61,7 +62,7 @@ export function deriveOrderTracking(order: OrderTrackingData): OrderTrackingView
   const paid = order.payment_status === "paid";
   const terminal = order.status === "cancelled" || order.payment_status === "refunded";
   const closedWithoutPayment=order.status==="closed"&&!paid&&order.payment_status!=="refunded";
-  const completed = order.status === "closed" || shipment?.status === "delivered";
+  const completed = order.status === "closed" || order.counter_sale_completed === true || shipment?.status === "delivered";
   const ready = shipment?.status === "ready_for_pickup";
   const exception = shipment?.status === "exception";
   const hasBackorder = !terminal && !completed && !ready && order.status !== "fulfilled"
@@ -140,6 +141,13 @@ export function deriveOrderTracking(order: OrderTrackingData): OrderTrackingView
     {key:"placed",label:"Order placed",state:"complete",occurredAt:validTrackingDate(order.requested_at),detail:"Stored order history"},
     {key:"closed",label:"Order closed",state:"complete",occurredAt:null,detail:"Closed status recorded; payment remains unconfirmed"},
   ];
+  if(order.counter_sale_completed && paid && !terminal){
+    title='Counter sale complete'; description='Payment received and items issued in store. No preparation, assembly or pickup handoff remains.';
+    milestones=[
+      {key:'paid',label:'Payment received',state:'complete',occurredAt:null,detail:'Counter payment recorded'},
+      {key:'complete',label:'Items handed over in store',state:'complete',occurredAt:validTrackingDate(order.fulfilled_at),detail:'Saved item fulfillment confirms this counter sale is complete'},
+    ];
+  }
   const recordTimes = [order.requested_at, order.fulfilled_at, shipment?.updated_at, ...events.map((event) => event.occurred_at)]
     .map((value) => validTrackingDate(value)).filter((value): value is string => Boolean(value)).sort((a, b) => time(b) - time(a));
   return {

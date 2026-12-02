@@ -93,3 +93,9 @@ Choose **Scan with phone** in POS, inventory scanning or a Receiving PO. Scan th
 ### Production bottlenecks
 
 The Production form shows **Can build X bikes now**, the limiting BOM parts and the missing quantities for the requested build. It uses unreserved physical component stock at the selected warehouse; incoming POs count only after receiving. The parts table explains each part's capacity and links to receiving or purchasing. Release remains subject to database stock validation. See [production capacity and standard automatic posting](docs/PRODUCTION-CAPACITY.md).
+
+### Counter sales and inventory transaction tracing
+
+POS is for finished, available stock: product cards and checkout explain shortages, required builds and storefront transfers before payment. Completed counter sales are excluded from preparation and pickup queues. Explicit POS channels and saved historical `POS_SALE` movements identify counter sales; an employee's identity alone does not identify a sale as POS. Original order statuses, inventory and financial history are preserved.
+
+In **Inventory**, search an order number to open its affected products and saved stock movements. Select an **O #…** reference in the existing Inventory Activity Report to expand the whole sale's recorded revenue, COGS, gross profit and sales tax inline. There is no additional dashboard panel. POS receipts link to this view. Missing postings or read failures remain unconfirmed; the interface never creates a second deduction to make the display match. Financial and inventory changes refresh through Realtime, focus and polling.
