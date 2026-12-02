@@ -12,8 +12,8 @@ create function public.record_manual_invoice(p_invoice text, p_date date, p_amou
 returns void language plpgsql security definer set search_path = '' as $$
 declare receipt_id uuid;
 begin
-  if not exists (select 1 from public.profiles where id = auth.uid() and role = 'manager') then
-    raise exception 'Only managers can add transactions.';
+  if not exists (select 1 from public.profiles where id = auth.uid() and role in ('sales','warehouse','production','finance','manager')) then
+    raise exception 'Employee access is required to add transactions.';
   end if;
   if p_invoice is null or length(trim(p_invoice)) not between 1 and 100 or p_date is null
      or p_amount is null or not (p_amount > 0 and p_amount <= 9999999999.99 and round(p_amount,2) = p_amount) then
