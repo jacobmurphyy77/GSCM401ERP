@@ -260,10 +260,11 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   const streetBike = tables.items.find((item) => item.sku === "BIKE-STREET")!;
   const loganStore = tables.locations.find((location) => location.name === "Logan Storefront")!;
   const loganWarehouse = tables.locations.find((location) => location.name === "Logan Warehouse")!;
+  const purchase=tables.purchase_orders[0],saleOrder=tables.sales_orders.find(order=>order.id===fixture.customerOrderId)??tables.sales_orders[0],returned={id:"return-reason-example",order_id:saleOrder.id,item_id:streetBike.id,location_id:loganStore.id,quantity:1,reason_code:"TEST",disposition:"restock",refund_amount:0,created_at:"2026-11-30T21:00:00.000Z"},returnOrder=saleOrder;tables.returns.push(returned);
   tables.inventory_movements = [
-    { id:"customer-return",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:1,reason_code:"CUSTOMER_RETURN",reference_type:"return",actor_id:manager.id,created_at:"2026-11-30T21:00:00.000Z" },
-    { id:"supplier-receipt",item_id:streetBike.id,location_id:loganWarehouse.id,quantity_delta:12,reason_code:"PURCHASE_RECEIPT",reference_type:"purchase_order",actor_id:manager.id,created_at:"2026-11-30T20:00:00.000Z" },
-    { id:"pos-sale",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:-1,reason_code:"POS_SALE",reference_type:"sales_order",actor_id:manager.id,created_at:"2026-11-30T19:00:00.000Z" },
+    { id:"customer-return",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:1,reason_code:"CUSTOMER_RETURN",reference_type:"return",reference_id:returned.id,actor_id:manager.id,created_at:"2026-11-30T21:00:00.000Z" },
+    { id:"supplier-receipt",item_id:streetBike.id,location_id:loganWarehouse.id,quantity_delta:12,reason_code:"PURCHASE_RECEIPT",reference_type:"purchase_order",reference_id:purchase.id,actor_id:manager.id,created_at:"2026-11-30T20:00:00.000Z" },
+    { id:"pos-sale",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:-1,reason_code:"POS_SALE",reference_type:"sales_order",reference_id:saleOrder.id,actor_id:manager.id,created_at:"2026-11-30T19:00:00.000Z" },
     { id:"adjust-damage",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:-2,reason_code:"DAMAGE",reference_type:"adjustment",actor_id:manager.id,created_at:"2026-11-30T18:00:00.000Z" },
     { id:"transfer-out",item_id:streetBike.id,location_id:loganWarehouse.id,quantity_delta:-5,reason_code:"LOCATION_TRANSFER",reference_type:"transfer",actor_id:manager.id,created_at:"2026-11-30T17:00:00.000Z" },
     { id:"transfer-in",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:5,reason_code:"LOCATION_TRANSFER",reference_type:"transfer",actor_id:manager.id,created_at:"2026-11-30T17:00:00.000Z" },
@@ -309,16 +310,16 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await expect(streetLocations.getByRole("row").filter({ hasText: "Logan Storefront" }).getByRole("cell")).toHaveText(["Logan Storefront", "26", "1", "25", "$13,260.00"]);
   const activityReport = streetInventory.getByRole("region", { name: "Street Bike inventory activity report", exact: true });
   await expect(activityReport.getByRole("heading", { name: "Inventory Activity Report", exact: true })).toBeVisible();
-  await expect(activityReport.getByRole("row").filter({ hasText: "Customer return" })).toContainText("+1");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Supplier receipt" })).toContainText("+12");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Supplier receipt" })).toContainText("Logan Warehouse");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Supplier receipt" })).toContainText("Fixture Manager");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Sale" })).toContainText("-1");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Damage adjustment" })).toContainText("-2");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Damage adjustment" })).toContainText("Fixture Manager");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Location transfer" })).toContainText("Logan Warehouse → Logan Storefront");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Location transfer" })).toContainText("5");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Location transfer" })).toContainText("Fixture Manager");
+  await expect(activityReport.getByRole("columnheader",{name:"Activity",exact:true})).toHaveCount(0);
+  await expect(activityReport.getByRole("columnheader",{name:"Reason code",exact:true})).toBeVisible();
+  await expect(activityReport.getByRole("row").filter({ hasText: `O #${returnOrder.order_number} RETURN` })).toContainText("+1");
+  const receiptRow=activityReport.getByRole("row").filter({ hasText: `PO #${purchase.po_number}` });await expect(receiptRow).toContainText("+12");await expect(receiptRow).toContainText("Logan Warehouse");await expect(receiptRow).toContainText("Fixture Manager");
+  await expect(activityReport.getByRole("row").filter({ hasText: `O #${saleOrder.order_number}` }).filter({hasText:"-1"})).toBeVisible();
+  await expect(activityReport.getByRole("row").filter({ hasText: "DAMAGE" })).toContainText("-2");
+  await expect(activityReport.getByRole("row").filter({ hasText: "DAMAGE" })).toContainText("Fixture Manager");
+  await expect(activityReport.getByRole("row").filter({ hasText: "TRANSFER" })).toContainText("Logan Warehouse → Logan Storefront");
+  await expect(activityReport.getByRole("row").filter({ hasText: "TRANSFER" })).toContainText("5");
+  await expect(activityReport.getByRole("row").filter({ hasText: "TRANSFER" })).toContainText("Fixture Manager");
   await streetInventory.getByRole("button", { name: "Manually adjust Street Bike", exact: true }).click();
   await streetInventory.getByLabel("Manual quantity change for Street Bike").fill("2");
   const manualPost=streetInventory.getByRole("button", { name: "Post confirmed manual adjustment", exact: true });
@@ -326,8 +327,8 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   await streetInventory.getByRole("checkbox", { name: /I confirm this will change Street Bike/ }).check();
   await expect(manualPost).toBeEnabled();
   await manualPost.click();
-  await expect(activityReport.getByRole("row").filter({ hasText: "Manual adjustment" })).toContainText("+2");
-  await expect(activityReport.getByRole("row").filter({ hasText: "Manual adjustment" })).toContainText("Fixture Manager");
+  await expect(activityReport.getByRole("row").filter({ hasText: "MANUAL" })).toContainText("+2");
+  await expect(activityReport.getByRole("row").filter({ hasText: "MANUAL" })).toContainText("Fixture Manager");
   await streetInventory.screenshot({ path: test.info().outputPath("mock-inventory-expanded.png") });
   await page.getByRole("button", { name: "Scan barcode", exact: true }).click();
   const scanner = page.getByRole("dialog", { name: "Scan inventory item" });
@@ -454,7 +455,7 @@ test('Receiving confirms each PO line before adding inventory and records the em
   await page.getByLabel('Search current workspace').fill(String(item.sku));
   const inventoryCard=page.locator('details.inventory-item-card',{hasText:String(item.name)});await inventoryCard.locator('summary').click();
   const report=inventoryCard.getByRole('region',{name:`${item.name} inventory activity report`,exact:true});
-  const receiptRow=report.getByRole('row').filter({hasText:'Supplier receipt'});
+  const receiptRow=report.getByRole('row').filter({hasText:`PO #${purchase.po_number}`});
   await expect(receiptRow).toContainText('+3');await expect(receiptRow).toContainText('Fixture Manager');
   expect(unexpected).toEqual([]);
 });
