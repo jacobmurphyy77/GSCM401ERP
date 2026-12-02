@@ -1,4 +1,5 @@
 import { confirmPayment, corsHeaders, customerContext, json, stripeRequest } from "../_shared/checkout.ts";
+import { deliverOrderConfirmation } from "../_shared/order-confirmation.ts";
 
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -14,7 +15,12 @@ Deno.serve(async (request) => {
     if (session.metadata?.order_id !== order.id) return json({ error: "Checkout reference does not match." }, 409);
     if (session.status === "complete" && session.payment_status === "paid") {
       await confirmPayment(admin, session);
-      return json({ paid: true, order_number: order.order_number, total: order.total, lines: order.sales_order_lines });
+      let confirmation_email: "sent" | "already_sent" | "retrying" | "unavailable" = "unavailable";
+      try {
+        const delivery = await deliverOrderConfirmation(admin, order.id);
+        confirmation_email = delivery.sent ? (delivery.alreadySent ? "already_sent" : "sent") : "unavailable";
+      } catch { confirmation_email = "retrying"; }
+      return json({ paid: true, order_number: order.order_number, total: order.total, lines: order.sales_order_lines, confirmation_email });
     }
     return json({ paid: false, status: session.status });
   } catch (error) { return json({ error: error instanceof Error ? error.message : "Payment could not be verified. Please refresh your orders." }, 400); }

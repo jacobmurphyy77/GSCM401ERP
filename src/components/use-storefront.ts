@@ -215,7 +215,10 @@ export function useStorefront() {
         if (!active) return;
         if (!error && data?.paid) {
           setCart((current) => cartMatchesOrder(current, data.lines ?? []) ? {} : current); clearCheckoutAttempt(); cleanReturnUrl();
-          setNotice(`Demo payment confirmed for order ${data.order_number}. No real money was charged.`);
+          const emailUpdate = ["sent", "already_sent"].includes(String(data.confirmation_email))
+            ? " A confirmation email with your digital receipt was sent."
+            : data.confirmation_email === "retrying" ? " Your order is confirmed; email delivery will retry automatically." : "";
+          setNotice(`Demo payment confirmed for order ${data.order_number}. No real money was charged.${emailUpdate}`);
         } else setNotice("Payment is being verified. Check My orders or reload this page before attempting another payment.");
       } else if (checkout === "cancelled") {
         setCartOpen(true); setCartMessage("Checking your cancelled checkout…");

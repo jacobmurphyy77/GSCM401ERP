@@ -152,7 +152,7 @@ test("database checkout is retry-safe, owner-scoped and verifies Stripe totals b
       alter default privileges in schema public grant select,insert,update,delete on tables to anon,authenticated,service_role;
       alter default privileges in schema public grant usage,select on sequences to anon,authenticated,service_role;
     `);
-    for (const name of ["202611160001_erp_foundation.sql", "202611160002_retail_parts.sql", "202611160003_stripe_demo_checkout.sql", "202611160003_stripe_demo_checkout.sql"]) {
+    for (const name of ["202611160001_erp_foundation.sql", "202611160002_retail_parts.sql", "202611160003_stripe_demo_checkout.sql", "202611160003_stripe_demo_checkout.sql", "202612020012_order_confirmation_emails.sql"]) {
       await db.exec(readFileSync(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8").replace("create extension if not exists pgcrypto;", ""));
     }
     await db.query("insert into auth.users(id,email) values($1,'buyer@example.test'),($2,'second@example.test')", [user, otherUser]);
@@ -190,6 +190,7 @@ test("database checkout is retry-safe, owner-scoped and verifies Stripe totals b
     assert.deepEqual((await db.query("select payment_status,status,is_demo_payment from public.sales_orders where id=$1", [order.order_id])).rows[0], { payment_status: "paid", status: "confirmed", is_demo_payment: true });
     assert.equal((await db.query("select count(*)::int n from public.financial_entries where reference_id=$1", [order.order_id])).rows[0].n, 2);
     assert.equal((await db.query("select count(*)::int n from public.email_outbox where order_id=$1", [order.order_id])).rows[0].n, 1);
+    await assert.rejects(db.query("insert into public.email_outbox(order_id,recipient,template) values($1,'buyer@example.test','order_confirmation')", [order.order_id]), /unique|duplicate/i);
     await db.query("select public.cancel_unpaid_order($1)", [order.order_id]);
     assert.equal((await stock()).reserved, before.reserved + 2);
     await as("authenticated");
