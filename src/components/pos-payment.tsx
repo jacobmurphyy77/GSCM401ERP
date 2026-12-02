@@ -8,9 +8,10 @@ type Line = { item_id: string; quantity: number };
 type Pending = { id: string; order_number: number; location_id: string; customer_id: string | null; discount_code: string | null; checkout_request_id: string; stripe_checkout_session_id: string | null; sales_order_lines: Line[] };
 type Reply = { url?: string; session_id?: string; paid?: boolean; cancelled?: boolean; order_id?: string; request_id?: string; order_number?: number; total?: number };
 
-export function PosPayment({ supabase, employeeId, locationId, customerId, lines, discountCode, onPaid }: {
+export function PosPayment({ supabase, employeeId, locationId, customerId, lines, discountCode, onPaid, blockedReason = '' }: {
   supabase: SupabaseClient; employeeId: string; locationId: string; customerId: string; lines: Line[]; discountCode: string;
   onPaid: (orderId: string) => Promise<void>;
+  blockedReason?: string;
 }) {
   const [pending, setPending] = useState<Pending[]>([]);
   const [busy, setBusy] = useState(false);
@@ -102,6 +103,7 @@ export function PosPayment({ supabase, employeeId, locationId, customerId, lines
   }, [employeeId]);
 
   async function create(order?: Pending) {
+    if (!order && blockedReason) throw new Error(blockedReason);
     const code = discountCode.trim().toUpperCase() || null;
     let requestId = order?.checkout_request_id;
     if (!order) {
@@ -141,7 +143,8 @@ export function PosPayment({ supabase, employeeId, locationId, customerId, lines
 
   return <section className="pos-payment" aria-label="POS payment">
     <p className="footnote">Stripe test payment is required. Stock is held during checkout; the sale and receipt post after payment is verified. No real money is charged.</p>
-    <button className="primary full" disabled={busy || !ready || !locationId || !lines.length} onClick={() => void run(() => open())}>{busy ? "Checking payment…" : "Pay with Stripe (test)"}</button>
+    {blockedReason && lines.length > 0 && <p className="pos-stock-warning" role="status">{blockedReason} No new payment can start until the items are ready. Existing payment holds can still be resumed below.</p>}
+    <button className="primary full" disabled={busy || !ready || !locationId || !lines.length || !!blockedReason} onClick={() => void run(() => open())}>{busy ? "Checking payment…" : "Pay with Stripe (test)"}</button>
     {message && <p className="notice" role="status">{message}</p>}
     {!ready && <button className="secondary" disabled={busy} onClick={() => void load()}>Retry payment setup</button>}
     {pending.length > 0 && <div className="pos-pending"><h3>Unfinished POS payments</h3><p className="footnote">Resume, verify or cancel a saved payment before starting it again. Closing Stripe does not complete a sale.</p>{pending.map(order => <article className="record-row" key={order.id}><div><strong>Sale {order.order_number}</strong><span>Awaiting test payment · stock held</span></div><div className="workspace-tools"><button className="secondary" disabled={busy} onClick={() => void run(() => open(order))}>Resume payment</button><button className="secondary" disabled={busy} onClick={() => void run(() => act(order, "verify"))}>Check payment</button><button className="secondary" disabled={busy} onClick={() => void run(() => act(order, "cancel"))}>Cancel payment</button></div></article>)}</div>}

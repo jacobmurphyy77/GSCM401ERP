@@ -16,6 +16,7 @@ export function CustomerOrderTracking({ order, location, realtimeConnected = fal
   realtimeConnected?: boolean;
 }) {
   const view = deriveOrderTracking(order);
+  if(order.counter_sale_completed)return <section className="wcw-order-tracking tone-success" aria-label={`Order ${order.order_number??""} fulfillment progress`}><h3>Counter sale complete</h3><p>Paid in store. Items have been issued from inventory and handed over; no preparation, assembly or pickup remains.</p></section>;
   const pickupName = location?.name ?? (location?.city ? `${location.city} pickup store` : "Your selected pickup store");
   const activity = view.events.slice(0, 8);
   const progress = Math.max(0, view.stageIndex) / 7;

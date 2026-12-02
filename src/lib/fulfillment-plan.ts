@@ -121,8 +121,8 @@ export function planFulfillment(snapshot: PlanSnapshot, locationId: string, line
   return plan;
 }
 
-export function operationsSummary(orders: { id: string; status: string; payment_status: string; shipments?: { status: string } | { status: string }[] | null }[], work: PlanWork[]) {
-  const active = orders.filter(order => order.payment_status === 'paid' && !['closed', 'cancelled'].includes(order.status));
+export function operationsSummary(orders: { id: string; status: string; payment_status: string; checkout_channel?: string | null; counter_sale_completed?: boolean; shipments?: { status: string } | { status: string }[] | null }[], work: PlanWork[]) {
+  const active = orders.filter(order => order.checkout_channel !== 'pos' && !order.counter_sale_completed && order.payment_status === 'paid' && !['closed', 'cancelled'].includes(order.status));
   const hasStatus = (order: typeof active[number], statuses: string[]) => (Array.isArray(order.shipments) ? order.shipments : order.shipments ? [order.shipments] : []).some(shipment => statuses.includes(shipment.status));
   return {
     preparing: active.filter(order => order.status === 'confirmed').length,

@@ -261,6 +261,9 @@ test("employee task queues, generated labels, inventory scanner, reports and man
   const loganStore = tables.locations.find((location) => location.name === "Logan Storefront")!;
   const loganWarehouse = tables.locations.find((location) => location.name === "Logan Warehouse")!;
   const purchase=tables.purchase_orders[0],saleOrder=tables.sales_orders.find(order=>order.id===fixture.customerOrderId)??tables.sales_orders[0],returned={id:"return-reason-example",order_id:saleOrder.id,item_id:streetBike.id,location_id:loganStore.id,quantity:1,reason_code:"TEST",disposition:"restock",refund_amount:0,created_at:"2026-11-30T21:00:00.000Z"},returnOrder=saleOrder;tables.returns.push(returned);
+  saleOrder.status="fulfilled";saleOrder.payment_status="paid";
+  saleOrder.sales_order_lines=(saleOrder.sales_order_lines as Row[]).map(line=>({...line,fulfilled_quantity:line.quantity,reserved_quantity:0}));
+  tables.sales_orders.push({...saleOrder,id:"task-online-preparation",order_number:9999,checkout_channel:"online",status:"confirmed",sales_order_lines:(saleOrder.sales_order_lines as Row[]).map(line=>({...line,fulfilled_quantity:0,reserved_quantity:line.quantity}))});
   tables.inventory_movements = [
     { id:"customer-return",item_id:streetBike.id,location_id:loganStore.id,quantity_delta:1,reason_code:"CUSTOMER_RETURN",reference_type:"return",reference_id:returned.id,actor_id:manager.id,created_at:"2026-11-30T21:00:00.000Z" },
     { id:"supplier-receipt",item_id:streetBike.id,location_id:loganWarehouse.id,quantity_delta:12,reason_code:"PURCHASE_RECEIPT",reference_type:"purchase_order",reference_id:purchase.id,actor_id:manager.id,created_at:"2026-11-30T20:00:00.000Z" },
@@ -824,11 +827,11 @@ test('a success URL cannot complete an unpaid POS payment; cancellation restores
   await page.getByRole('button',{name:'Pay with Stripe (test)',exact:true}).click();
   await expect(page).toHaveURL('https://checkout.stripe.com/c/pay/cs_test_posmock');
   await page.goto('/GSCM401ERP/employee/?pos_checkout=success&session_id=cs_test_posmock');
-  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('Payment is not complete');
+  await expect(page.locator('.pos-payment .notice[role="status"]')).toContainText('Payment is not complete');
   await expect(page.locator('.pos-receipt')).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Unfinished POS payments',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Cancel payment',exact:true}).click();
-  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('stock hold was released');
+  await expect(page.locator('.pos-payment .notice[role="status"]')).toContainText('stock hold was released');
   await expect(page.getByRole('heading',{name:'Unfinished POS payments',exact:true})).toHaveCount(0);
   await expect(page.locator('.cart-row')).toContainText('Street Wheel');
   await expect(page.locator('.pos-receipt')).toHaveCount(0);
@@ -840,7 +843,7 @@ test('a POS provider failure preserves the cart and cannot fall back to recordin
   await page.getByRole('button',{name:'Point of sale',exact:true}).click();
   await page.locator('.product-card').filter({hasText:'PART-WHEEL-STREET'}).click();
   await page.getByRole('button',{name:'Pay with Stripe (test)',exact:true}).click();
-  await expect(page.locator('.pos-payment').getByRole('status')).toContainText('Stripe is temporarily unavailable');
+  await expect(page.locator('.pos-payment .notice[role="status"]')).toContainText('Stripe is temporarily unavailable');
   await expect(page.locator('.cart-row')).toHaveCount(1);await expect(page.locator('.pos-receipt')).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Complete sale',exact:true})).toHaveCount(0);
   expect(pos.actions).toEqual(['create']);expect(unexpected).toEqual([]);
@@ -1094,4 +1097,50 @@ test('production never presents failed supply reads as available capacity and re
   workflow.failSupply=true;await page.getByRole('button',{name:'Refresh data',exact:true}).click();await expect(capacity.getByRole('heading',{name:'Capacity not confirmed',exact:true})).toBeVisible();await expect(capacity.getByRole('heading',{name:/Can build/})).toHaveCount(0);await expect(release).toBeDisabled();
   for(const stock of tables.inventory){stock.on_hand=0;stock.reserved=0;}workflow.failSupply=false;
   await page.getByRole('button',{name:'Refresh data',exact:true}).click();await expect(capacity.getByRole('heading',{name:'Can build 0 bikes now',exact:true})).toBeVisible();await expect(release).toBeDisabled();expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});
+
+test('completed counter sale 216 stays out of overview and pickup work, with saved money and stock impact visible in history',async({page},testInfo)=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]};
+  const bike=tables.items.find(item=>item.sku==='BIKE-STREET')!,store=tables.locations.find(location=>location.name==='Logan Storefront')!;
+  const counter={...tables.sales_orders[0],id:'96000000-0000-0000-0000-000000000216',order_number:216,location_id:store.id,status:'fulfilled',payment_status:'paid',checkout_channel:null,shipments:[],sales_order_lines:[{item_id:bike.id,quantity:1,unit_price:100,unit_cost:60,inventory_location_id:store.id,fulfilled_quantity:1,reserved_quantity:0,items:{name:bike.name,sku:bike.sku}}]};
+  const online={...counter,id:'96000000-0000-0000-0000-000000000217',order_number:217,status:'confirmed',checkout_channel:'online',sales_order_lines:[{...counter.sales_order_lines[0],fulfilled_quantity:0,reserved_quantity:1}]};
+  tables.sales_orders=[counter,online];tables.shipments=[];
+  tables.inventory_movements=[{id:'move-216',item_id:bike.id,location_id:store.id,quantity_delta:-1,unit_cost:60,reference_type:'sales_order',reference_id:counter.id,reason_code:'POS_SALE',actor_id:manager.id,created_at:new Date().toISOString()}];
+  tables.financial_entries=[{id:'rev-216',reference_id:counter.id,reference_type:'pos_revenue',account:'Revenue',debit:0,credit:100,entry_date:new Date().toISOString().slice(0,10)},{id:'cost-216',reference_id:counter.id,reference_type:'pos_cogs',account:'Cost of Goods Sold',debit:60,credit:0,entry_date:new Date().toISOString().slice(0,10)},{id:'tax-216',reference_id:counter.id,account:'Sales Tax Payable',debit:0,credit:7.3,entry_date:new Date().toISOString().slice(0,10)}];
+  const unexpected=await employee(page,undefined,workflow);
+  await expect(page.locator('.ops-at-a-glance button').filter({hasText:'To prepare'}).locator('strong')).toHaveText('1');
+  await expect(page.locator('.ops-at-a-glance button').filter({hasText:'Finish handoff'}).locator('strong')).toHaveText('0');
+  await expect(page.locator('.follow-order-fields select option').filter({hasText:'216'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Sales orders',exact:true}).click();const card=page.locator('[data-order-id="'+counter.id+'"]');
+  await expect(card).toContainText('Counter sale complete');await expect(card.getByRole('button',{name:'Mark packed',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Inventory',exact:true}).click();await page.getByRole('textbox',{name:'Search current workspace',exact:true}).fill('216');const impact=page.getByRole('region',{name:'Street Bike inventory activity report',exact:true});
+  await expect(impact).toContainText('Logan Storefront');await expect(impact.getByRole('cell',{name:'-1',exact:true})).toBeVisible();await expect(impact.locator('.inventory-sale-figures b')).toHaveText(['$100.00','$60.00','$40.00','$7.30']);
+  await impact.screenshot({path:testInfo.outputPath('inventory-sale-figures.png')});
+  await page.getByRole('button',{name:'Sales orders',exact:true}).click();await page.getByRole('combobox',{name:'Order stage',exact:true}).selectOption('complete');await expect(card).toBeVisible();expect(counter.status).toBe('fulfilled');expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});
+
+test('POS warns before payment about builds or transfers, enforces cart quantity and rechecks stock after a location change',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]},pos:PosMock={calls:0};
+  const bike=tables.items.find(item=>item.sku==='BIKE-STREET')!,logan=tables.locations.find(location=>location.name==='Logan Storefront')!,provo=tables.locations.find(location=>location.name==='Provo Storefront')!,warehouse=tables.locations.find(location=>location.name==='Logan Warehouse')!;
+  for(const stock of [...tables.inventory,...tables.inventory_by_location])if(stock.item_id===bike.id){stock.on_hand=stock.location_id===warehouse.id?4:0;stock.reserved=0;stock.available=stock.on_hand;}
+  const unexpected=await employee(page,pos,workflow);await page.getByRole('button',{name:'Point of sale',exact:true}).click();await page.getByRole('combobox',{name:'Storefront',exact:true}).selectOption(String(logan.id));
+  const product=page.locator('.product-card').filter({hasText:'BIKE-STREET'}),pay=page.getByRole('button',{name:'Pay with Stripe (test)',exact:true});await expect(product).toBeDisabled();await expect(product).toContainText('Transfer from warehouse first');
+  await page.getByLabel('Scan barcode',{exact:true}).fill(String(bike.barcode));await page.getByLabel('Scan barcode',{exact:true}).press('Enter');await expect(page.locator('.notice.banner')).toContainText('Transfer stock to the storefront');await expect(page.locator('.cart-row')).toHaveCount(0);
+  for(const stock of [...tables.inventory,...tables.inventory_by_location])if(stock.item_id===bike.id&&stock.location_id===logan.id){stock.on_hand=1;stock.available=1;}
+  await page.getByRole('button',{name:'Refresh data',exact:true}).click();await expect(product).toBeEnabled();await product.click();await expect(pay).toBeEnabled();await expect(page.getByRole('button',{name:'Add one Street Bike',exact:true})).toBeDisabled();
+  await page.getByRole('combobox',{name:'Storefront',exact:true}).selectOption(String(provo.id));await expect(pay).toBeDisabled();await expect(page.locator('.pos-stock-warning')).toContainText('build or restock');
+  await pay.evaluate(button=>button.dispatchEvent(new MouseEvent('click',{bubbles:true})));expect(pos.calls).toBe(0);expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
+});
+
+test('saved financial and inventory postings update inline in Inventory on a Realtime event',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[]},relay=phoneRelay(),bike=tables.items.find(item=>item.sku==='BIKE-STREET')!,store=tables.locations.find(location=>location.name==='Logan Storefront')!;
+  const order={...tables.sales_orders[0],id:'96000000-0000-0000-0000-000000000218',order_number:218,tax_amount:0,location_id:store.id,status:'confirmed',payment_status:'paid',checkout_channel:'pos',shipments:[],sales_order_lines:[{item_id:bike.id,quantity:1,unit_price:100,unit_cost:60,fulfilled_quantity:0,reserved_quantity:1,items:{name:bike.name,sku:bike.sku}}]};
+  tables.sales_orders=[order];tables.inventory_movements=[];tables.financial_entries=[];
+  const unexpected=await setup(page,true,undefined,workflow);await relay.attach(page);await page.goto('/GSCM401ERP/employee/');await expect(page.getByRole('heading',{name:'Good day, team'})).toBeVisible();
+  await page.getByRole('button',{name:'Inventory',exact:true}).click();await page.getByRole('textbox',{name:'Search current workspace',exact:true}).fill('218');const impact=page.getByRole('region',{name:'Street Bike inventory activity report',exact:true});await expect(impact).toContainText('Saved revenue and cost entries could not both be confirmed');
+  order.status='closed';order.sales_order_lines[0].fulfilled_quantity=1;order.sales_order_lines[0].reserved_quantity=0;
+  tables.inventory_movements.push({id:'move-218',item_id:bike.id,location_id:store.id,quantity_delta:-1,unit_cost:60,reference_type:'sales_order',reference_id:order.id,reason_code:'POS_SALE',actor_id:manager.id,created_at:new Date().toISOString()});
+  tables.financial_entries.push({id:'rev-218',reference_id:order.id,account:'Revenue',debit:0,credit:100,entry_date:new Date().toISOString().slice(0,10)},{id:'cost-218',reference_id:order.id,account:'Cost of Goods Sold',debit:60,credit:0,entry_date:new Date().toISOString().slice(0,10)});
+  await expect.poll(()=>relay.emitChange('financial_entries')).toBeGreaterThan(0);
+  await expect(impact.locator('.inventory-sale-figures b')).toHaveText(['$100.00','$60.00','$40.00','$0.00'],{timeout:5000});await expect(impact.getByRole('cell',{name:'-1',exact:true})).toBeVisible();expect(workflow.mutations).toEqual([]);expect(unexpected).toEqual([]);
 });

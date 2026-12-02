@@ -1,13 +1,13 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/src/lib/supabase/client";
 import Link from "next/link";
 import { Brand } from "./brand";
 import { isEmployeeRole, parseSavedCart, calculateCart } from "@/src/lib/storefront";
 import { BarcodeLabels, BarcodeScanner } from "./barcode-tools";
 import { findBarcodeItem, resolveRetailBarcode } from "@/src/lib/barcodes";
-import { operationTasks, readAllRows, TaskModule } from "@/src/lib/operations";
+import { operationTasks, readAllRows, TaskModule, counterSaleEvidence, posStock } from "@/src/lib/operations";
 import { TaskBadge } from "./operations-hub";
 import { OperationsOverview, ConnectedOrderSupply, type PlanAction } from "./connected-operations";
 import type { PlanSnapshot, PlanWork } from "@/src/lib/fulfillment-plan";
@@ -72,6 +72,12 @@ export default function OperationsWorkspace() {
   const [employeeProfiles, setEmployeeProfiles] = useState<EmployeeProfile[]>([]);
   const [inventory, setInventory] = useState<Row[]>([]);
   const [inventoryMovements, setInventoryMovements] = useState<Row[]>([]);
+  const [stockReadError, setStockReadError] = useState("Loading inventory availability.");
+  const [movementReadError, setMovementReadError] = useState("");
+  const [financialEntries, setFinancialEntries] = useState<Row[]>([]);
+  const [financeReadError, setFinanceReadError] = useState("");
+  const cartCurrent = useRef<Record<string,number>>({});
+
   const [orders, setOrders] = useState<Row[]>([]);
   const [mrp, setMrp] = useState<Row[]>([]);
   const [suppliers, setSuppliers] = useState<Row[]>([]);
@@ -94,6 +100,7 @@ export default function OperationsWorkspace() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [cart, setCart] = useState<Record<string, number>>({});
+  useEffect(()=>{cartCurrent.current=cart;},[cart]);
   const [posDraftOwner, setPosDraftOwner] = useState<string | null>(null);
   const [discountCode, setDiscountCode] = useState("");
   const [promoPercent, setPromoPercent] = useState(0);
@@ -154,14 +161,15 @@ export default function OperationsWorkspace() {
     const version=++refreshVersion.current;
     setRefreshing(true);
     try {
-    const [itemResult, locationResult, customerResult, employeeResult, stockResult, movementResult, orderResult, mrpResult, supplierResult, supplierChoicesResult, poResult, workResult, noteResult, returnResult, shipmentResult, discountResult, dispatchResult, readiness, snapshotResult] = await Promise.all([
+    const [itemResult, locationResult, customerResult, employeeResult, stockResult, movementResult, ledgerResult, orderResult, mrpResult, supplierResult, supplierChoicesResult, poResult, workResult, noteResult, returnResult, shipmentResult, discountResult, dispatchResult, readiness, snapshotResult] = await Promise.all([
       supabase.from("items").select("*").eq("active", true).order("name"),
       supabase.from("locations").select("id,name,city,location_type,tax_rate,postal_code").eq("active", true).order("name"),
       supabase.from("customers").select("id,name,email").order("name"),
       readAllRows((from,to) => supabase.from("profiles").select("id,display_name").order("display_name").range(from,to)),
       supabase.from("inventory_by_location").select("*").order("location_name"),
-      readAllRows((from,to) => supabase.from("inventory_movements").select("id,item_id,location_id,quantity_delta,reason_code,reference_type,reference_id,actor_id,created_at").order("created_at", { ascending: false }).range(from,to)),
-      readAllRows((from,to) => supabase.from("sales_orders").select("id,order_number,customer_id,status,payment_status,subtotal,total,discount_amount,tax_amount,requested_at,fulfilled_at,is_demo_payment,estimated_available_at,pickup,location_id,shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at)),sales_order_lines(item_id,quantity,unit_price,reserved_quantity,fulfilled_quantity,items(name,sku))").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("inventory_movements").select("id,item_id,location_id,quantity_delta,unit_cost,reason_code,reference_type,reference_id,actor_id,created_at").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("financial_entries").select("id,account,debit,credit,reference_type,reference_id,entry_date").order("entry_date", { ascending: false }).order("id").range(from,to)),
+      readAllRows((from,to) => supabase.from("sales_orders").select("id,order_number,customer_id,checkout_channel,status,payment_status,subtotal,total,discount_amount,tax_amount,requested_at,fulfilled_at,is_demo_payment,estimated_available_at,pickup,location_id,shipments(id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at)),sales_order_lines(item_id,quantity,unit_price,unit_cost,inventory_location_id,reserved_quantity,fulfilled_quantity,items(name,sku))").order("created_at", { ascending: false }).range(from,to)),
       supabase.from("mrp_four_weeks").select("*", { count: "exact" }).order("order_by_date"),
       supabase.from("supplier_scorecard").select("*", { count: "exact" }),
       supabase.from("suppliers").select("id,name").eq("active", true).order("name"),
@@ -179,7 +187,7 @@ export default function OperationsWorkspace() {
     if (snapshotResult.error || !snapshotResult.data) setSupplyError('The live supply check could not refresh. Use Refresh to retry.');
     else { setSupplySnapshot(snapshotResult.data as PlanSnapshot); setSupplyError(''); }
     setDispatchReady(!dispatchResult.error);
-    const failed = [itemResult,locationResult,customerResult,employeeResult,stockResult,movementResult,orderResult,mrpResult,supplierResult,supplierChoicesResult,poResult,workResult,noteResult,returnResult,shipmentResult].filter((result) => result.error);
+    const failed = [itemResult,locationResult,customerResult,employeeResult,stockResult,movementResult,ledgerResult,orderResult,mrpResult,supplierResult,supplierChoicesResult,poResult,workResult,noteResult,returnResult,shipmentResult].filter((result) => result.error);
     if (failed.length) setWorkspaceLoadError(`Some workspace data could not refresh: ${failed[0].error?.message}. Displayed balances may be out of date.`);
     else {setWorkspaceLoadError("");setWorkspaceUpdatedAt(new Date().toISOString());}
     if (itemResult.data) setItems(itemResult.data as Item[]);
@@ -201,9 +209,13 @@ export default function OperationsWorkspace() {
     }
     if (customerResult.data) setCustomers(customerResult.data as Customer[]);
     if (employeeResult.data) setEmployeeProfiles(employeeResult.data as EmployeeProfile[]);
+    setStockReadError(stockResult.error ? "Inventory availability could not refresh. Refresh data before taking payment." : "");
+    setMovementReadError(movementResult.error ? "Recorded inventory movements could not be loaded." : "");
     if (stockResult.data) setInventory(stockResult.data as Row[]);
     if (movementResult.data) setInventoryMovements(movementResult.data as Row[]);
-    if (orderResult.data) setOrders(orderResult.data as Row[]);
+    setFinanceReadError(ledgerResult.error?"Financial entries could not refresh.":"");
+    if(ledgerResult.data)setFinancialEntries(ledgerResult.data as Row[]);
+    if (orderResult.data) setOrders(counterSaleEvidence(orderResult.data as Row[], (movementResult.data??[]) as Row[]));
     if (mrpResult.data) setMrp(mrpResult.data as Row[]);
     if (supplierResult.data) setSuppliers(supplierResult.data as Row[]);
     if (supplierChoicesResult.data) {
@@ -229,7 +241,7 @@ export default function OperationsWorkspace() {
     })));
     if (discountResult.data) setPromoPercent(Number(discountResult.data.percent_off));
     setOperationsReady(!readiness.error);
-    } catch (failure) { if(version===refreshVersion.current){setWorkspaceLoadError(failure instanceof Error?failure.message:"Workspace data could not refresh. Your saved transactions have not been undone.");setSupplyError('The live supply check could not refresh. Use Refresh to retry.');} }
+    } catch (failure) { if(version===refreshVersion.current){setWorkspaceLoadError(failure instanceof Error?failure.message:"Workspace data could not refresh. Your saved transactions have not been undone.");setSupplyError('The live supply check could not refresh. Use Refresh to retry.');setStockReadError('Inventory availability could not refresh. Refresh data before taking payment.');setMovementReadError('Inventory movements could not refresh.');setFinanceReadError('Financial entries could not refresh.');} }
     finally {if(version===refreshVersion.current)setRefreshing(false);}
   }, [supabase]);
 
@@ -258,6 +270,8 @@ export default function OperationsWorkspace() {
     const queueRefresh=()=>{clearTimeout(scheduled);scheduled=setTimeout(()=>{void refresh();},150);};
     let channel = supabase.channel("erp-live-updates")
       .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, queueRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_movements" }, queueRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "financial_entries" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "sales_orders" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "shipment_events" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "purchase_orders" }, queueRefresh)
@@ -295,7 +309,7 @@ export default function OperationsWorkspace() {
   }
 
   async function loadPaidPosReceipt(orderId: string) {
-    const receipt = await supabase.from("sales_orders").select("order_number,subtotal,discount_amount,tax_amount,total,created_at,paid_at,fulfilled_at,sales_order_lines(item_id,quantity,unit_price,items(name))")
+    const receipt = await supabase.from("sales_orders").select("id,order_number,checkout_channel,payment_status,status,subtotal,discount_amount,tax_amount,total,created_at,paid_at,fulfilled_at,location_id,sales_order_lines(item_id,quantity,unit_price,unit_cost,inventory_location_id,fulfilled_quantity,items(name,sku))")
       .eq("id", orderId).eq("payment_status", "paid").single();
     if (receipt.error || !receipt.data) throw new Error("Payment was verified, but the receipt could not load. Check order history before taking another payment.");
     setLastReceipt(receipt.data as Row);
@@ -315,9 +329,17 @@ export default function OperationsWorkspace() {
     if (error) { setNotice(error); throw new Error(error); }
     if (result.kind !== "sellable") return;
     const found = result.item;
-    setCart((current) => ({ ...current, [found.id]: (current[found.id] ?? 0) + 1 }));
+    try { addPosItem(found); } catch(error) { setNotice(error instanceof Error?error.message:"Check stock before adding this item."); throw error; }
     setNotice(`${found.name} added to the sale.`); setBarcode("");
   }
+
+  function addPosItem(item: Item) {
+    if(stockReadError)throw new Error(stockReadError);
+    const next=(cartCurrent.current[item.id]??0)+1, availability=posStock(item,selectedLocation,locations,inventory,next);
+    if(!availability.ready)throw new Error(availability.reason);
+    const updated={...cartCurrent.current,[item.id]:next};cartCurrent.current=updated;setCart(updated);
+  }
+  function clickPosItem(item: Item){try{addPosItem(item);}catch(error){setNotice(error instanceof Error?error.message:'Check stock before adding this item.');}}
 
   async function createPurchaseOrder(draft: PurchaseSubmission) {
     const {data,error}=await supabase.rpc(plannedOrderId ? "create_order_purchase" : "create_purchase_order",{...(plannedOrderId ? {p_order_id:plannedOrderId} : {}),p_supplier_id:draft.supplierId,p_location_id:draft.warehouseId,p_lines:draft.lines,p_request_id:draft.requestId});
@@ -406,7 +428,7 @@ export default function OperationsWorkspace() {
     setNotice(error?.message ?? "Shipment timeline updated and synced live."); if (!error) { setShipmentNote(""); await refresh(); }
   }
 
-  function goTo(module: TaskModule, recordId?: string) { setPlannedOrderId(null); setModule(module); setFocusRecord(recordId ?? null); setSearch(""); if(module==="orders"&&recordId&&orders.some(order=>order.id===recordId))setActiveOrderId(recordId); if(module==="inventory"&&recordId&&items.some((item)=>item.id===recordId)){setAdjustItem(recordId);setTransferItem(recordId);} }
+  function goTo(module: TaskModule, recordId?: string) { const sale=module==="inventory"?orders.find(order=>order.id===recordId):null;if(sale){setPlannedOrderId(null);setModule("inventory");setFocusRecord(null);setSearch(String(sale.order_number));return;} setPlannedOrderId(null); setModule(module); setFocusRecord(recordId ?? null); setSearch(""); if(module==="orders"&&recordId&&orders.some(order=>order.id===recordId))setActiveOrderId(recordId); if(module==="inventory"&&recordId&&items.some((item)=>item.id===recordId)){setAdjustItem(recordId);setTransferItem(recordId);} }
 
   function reviewSupplyAction(action: PlanAction) {
     goTo(action.module);
@@ -517,17 +539,22 @@ export default function OperationsWorkspace() {
   const buildRequirements = buildCapacity.materials;
   const tasks = operationTasks({items, locations, inventory, orders, purchaseOrders, workOrders, mrp, shipments});
   const fulfilledOrders = orders.filter((row) => ["fulfilled", "closed"].includes(String(row.status)));
-  const activeOrders = orders.filter((row) => !["closed", "cancelled"].includes(String(row.status)));
+  const fulfillmentOrders = orders.filter(row=>row.checkout_channel!=="pos"&&!row.pos_issue_recorded);
+  const activeOrders = fulfillmentOrders.filter((row) => !["closed", "cancelled"].includes(String(row.status)));
   const selectedReturnOrder = orders.find((row) => row.id === returnOrder);
   const returnLines = (selectedReturnOrder?.sales_order_lines as Row[] | undefined) ?? [];
   const unshippedOrders = activeOrders.filter((row) => !row.shipments || (Array.isArray(row.shipments) && row.shipments.length === 0));
   const itemName = (id: unknown) => items.find((item) => item.id === id)?.name ?? String(id ?? "—");
   const locationName = (id: unknown) => locations.find((location) => location.id === id)?.name ?? String(id ?? "—");
   const visibleModules = modules.filter((entry)=>entry.id!=="employees"||profile?.role==="manager");
+  const inventoryOrder = orders.find(order=>String(order.order_number)===search.trim().replace(/^O\s*#?\s*/i,""));
+  const inventoryOrderItems = new Set([...(Array.isArray(inventoryOrder?.sales_order_lines)?inventoryOrder.sales_order_lines as Row[]:[]).map(line=>line.item_id),...inventoryMovements.filter(movement=>movement.reference_type==="sales_order"&&movement.reference_id===inventoryOrder?.id).map(movement=>movement.item_id)]);
   const matches = (row: Row) => (!focusRecord || [row.id,row.order_id,row.purchase_order_id,row.item_id,row.component_item_id].includes(focusRecord)) && (!search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
   const variantFamilies = new Set(items.filter((item)=>item.compatible_bike_id).map((item)=>item.component_family));
   const activeOrder=(orders.find(order=>order.id===activeOrderId) as unknown as EmployeeOrder|undefined)??null;
   const retailItems = items.filter((item)=>Number(item.sale_price)>0 && (item.item_type!=="component" || item.compatible_bike_id || !variantFamilies.has(item.sku.split("-")[1])));
+  const posProblems=cartRows.map(item=>posStock(item,selectedLocation,locations,inventory,cart[item.id])).filter(stock=>!stock.ready);
+  const posBlocked=stockReadError||(refreshing?"Checking current inventory.":posProblems[0]?.reason??"");
   const posItems = retailItems.filter((item)=>(!posBikeFilter||item.id===posBikeFilter||item.compatible_bike_id===posBikeFilter)&&(!search||`${item.name} ${item.sku} ${item.barcode}`.toLowerCase().includes(search.toLowerCase())));
 
 
@@ -547,11 +574,11 @@ export default function OperationsWorkspace() {
         {plannedOrderId && <section className="order-context" aria-label="Linked work draft"><p>This new {module === 'purchasing' ? 'purchase' : 'build'} will be linked to order {String(orders.find(order => order.id === plannedOrderId)?.order_number ?? '')}.</p><button className="link-button" onClick={() => setPlannedOrderId(null)}>Make this general work instead</button></section>}
         <>
           {focusRecord && <div className="focused-record"><span>Showing the selected task record</span><button className="link-button" onClick={()=>setFocusRecord(null)}>Show all records</button></div>}
-          {!["overview","reports","barcodes","employees","system","supply-lab"].includes(module) && <div className="workspace-tools"><input aria-label="Search current workspace" value={search} onChange={(e)=>setSearch(e.target.value)} placeholder={module==="orders"?"Search by order number, SKU, or location":"Search items, orders, locations, or barcodes"}/><button className="secondary" onClick={()=>void refresh()}>Refresh data</button></div>}
-          {module === "overview" && <OperationsOverview orders={orders as unknown as EmployeeOrder[]} workOrders={workOrders as unknown as PlanWork[]} tasks={tasks} snapshot={supplySnapshot} error={supplyError} onNavigate={goTo} onOpenOrder={openOrderJourney} onPlanAction={reviewSupplyAction} onRefresh={() => void refresh()} updatedAt={workspaceUpdatedAt} refreshing={refreshing}/>}
-          {module === "pos" && <div className="split-grid"><section className="panel"><div className="panel-heading"><div><h2>New sale</h2><p>Scan a printed barcode or add products by name.</p></div></div><label>Storefront<select value={selectedLocation} onChange={(e) => setSelectedLocation(e.target.value)}>{locations.filter((row) => row.location_type === "storefront").map((row) => <option key={row.id} value={row.id}>{row.name} · {(row.tax_rate*100).toFixed(2)}% tax</option>)}</select></label><label>Scan barcode<input value={barcode} onChange={(e) => setBarcode(e.target.value)} onKeyDown={(e) => { if(e.key==="Enter"){e.preventDefault();void scanBarcode(barcode).catch(()=>{});} }} placeholder="Scan or enter barcode, then press Enter" /></label><div className="workspace-tools"><BarcodeScanner onScan={scanBarcode} title="Scan to add to sale" buttonLabel="Scan with camera"/><select aria-label="Filter products by bike" value={posBikeFilter} onChange={(e)=>setPosBikeFilter(e.target.value)}><option value="">All bike types</option>{items.filter((item)=>item.item_type==="bike").map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><div className="product-grid">{posItems.map((item) => <button className="product-card" key={item.id} onClick={() => setCart((current) => ({...current,[item.id]:(current[item.id]??0)+1}))}><span>{item.name}</span><strong>{money(item.sale_price)}</strong><small>{item.sku}</small></button>)}</div></section><section className="panel"><h2>Current cart</h2>{cartRows.length ? cartRows.map((item)=><div className="cart-row" key={item.id}><span>{item.name}<small>{money(item.sale_price)} each</small></span><div><button aria-label={`Remove one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:Math.max(0,(c[item.id]??0)-1)}))}>−</button><b>{cart[item.id]}</b><button aria-label={`Add one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:(c[item.id]??0)+1}))}>+</button></div></div>):<p className="muted">Add a bike to begin.</p>}<label>Customer<select value={selectedCustomer} onChange={(e)=>setSelectedCustomer(e.target.value)}><option value="">Guest sale</option>{customers.map((customer)=><option key={customer.id} value={customer.id}>{customer.name} · {customer.email}</option>)}</select></label><label>Discount code<input value={discountCode} onChange={(e)=>setDiscountCode(e.target.value.toUpperCase())} placeholder="WRIGHTISCOOL" /></label><div className="totals"><span>Subtotal</span><strong>{money(subtotal)}</strong><span>Discount</span><strong>−{money(discountPreview)}</strong><span>Tax · {((store?.tax_rate??0)*100).toFixed(2)}%</span><strong>{money(posTotals.tax)}</strong><span>Total</span><strong>{money(posTotals.total)}</strong></div><PosPayment supabase={supabase} employeeId={session.user.id} locationId={selectedLocation} customerId={selectedCustomer} lines={Object.entries(cart).filter(([,quantity])=>quantity>0).map(([item_id,quantity])=>({item_id,quantity}))} discountCode={discountCode} onPaid={loadPaidPosReceipt}/><p className="footnote">The {promoPercent}% code is first order only and is validated by the database at checkout.</p>{lastReceipt && <section className="pos-receipt"><h3>Receipt · Order {String(lastReceipt.order_number)}</h3><p>{String(lastReceipt.paid_at??lastReceipt.fulfilled_at??lastReceipt.created_at)}</p>{((lastReceipt.sales_order_lines as Row[])??[]).map((line,index)=><p key={index}>{String((line.items as Row)?.name)} · {String(line.quantity)} × {money(line.unit_price)}</p>)}<div className="totals"><span>Subtotal</span><b>{money(lastReceipt.subtotal)}</b><span>Discount</span><b>−{money(lastReceipt.discount_amount)}</b><span>Tax</span><b>{money(lastReceipt.tax_amount)}</b><span>Paid</span><b>{money(lastReceipt.total)}</b></div></section>}</section></div>}
+          {!["overview","reports","barcodes","employees","system","supply-lab"].includes(module) && <div className="workspace-tools"><input aria-label="Search current workspace" value={search} onChange={(e)=>setSearch(e.target.value)} placeholder={module==="orders"?"Search by order number, SKU, or location":module==="inventory"?"Search item, SKU, barcode, or order number":"Search items, orders, locations, or barcodes"}/><button className="secondary" onClick={()=>void refresh()}>Refresh data</button></div>}
+          {module === "overview" && <OperationsOverview orders={fulfillmentOrders as unknown as EmployeeOrder[]} workOrders={workOrders as unknown as PlanWork[]} tasks={tasks} snapshot={supplySnapshot} error={supplyError} onNavigate={goTo} onOpenOrder={openOrderJourney} onPlanAction={reviewSupplyAction} onRefresh={() => void refresh()} updatedAt={workspaceUpdatedAt} refreshing={refreshing}/>}
+          {module === "pos" && <div className="split-grid"><section className="panel"><div className="panel-heading"><div><h2>New sale</h2><p>In-stock counter sales only. Finish any build, receipt or storefront transfer before taking payment.</p></div></div><label>Storefront<select value={selectedLocation} onChange={(e) => setSelectedLocation(e.target.value)}>{locations.filter((row) => row.location_type === "storefront").map((row) => <option key={row.id} value={row.id}>{row.name} · {(row.tax_rate*100).toFixed(2)}% tax</option>)}</select></label><label>Scan barcode<input value={barcode} onChange={(e) => setBarcode(e.target.value)} onKeyDown={(e) => { if(e.key==="Enter"){e.preventDefault();void scanBarcode(barcode).catch(()=>{});} }} placeholder="Scan or enter barcode, then press Enter" /></label><div className="workspace-tools"><BarcodeScanner onScan={scanBarcode} title="Scan to add to sale" buttonLabel="Scan with camera"/><select aria-label="Filter products by bike" value={posBikeFilter} onChange={(e)=>setPosBikeFilter(e.target.value)}><option value="">All bike types</option>{items.filter((item)=>item.item_type==="bike").map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><div className="product-grid">{posItems.map((item) => <button className="product-card" key={item.id} disabled={!!stockReadError||!posStock(item,selectedLocation,locations,inventory,(cart[item.id]??0)+1).ready} onClick={() => clickPosItem(item)}><span>{item.name}</span><strong>{money(item.sale_price)}</strong><small>{item.sku}</small><small className="pos-product-stock">{stockReadError?"Stock not confirmed":`${posStock(item,selectedLocation,locations,inventory).available??"Unknown"} ready · ${posStock(item,selectedLocation,locations,inventory).sourceName??"Location not confirmed"}`}</small>{!stockReadError&&posStock(item,selectedLocation,locations,inventory).available===0&&<small className="pos-stock-unready">{item.item_type==="bike"?posStock(item,selectedLocation,locations,inventory).transfer>0?"Transfer from warehouse first":"Build or restock before POS":"Receive stock before POS"}</small>}</button>)}</div></section><section className="panel pos-cart-panel"><h2>Current cart</h2>{cartRows.length ? cartRows.map((item)=><div className="cart-row" key={item.id}><span>{item.name}<small>{money(item.sale_price)} each</small></span><div><button aria-label={`Remove one ${item.name}`} onClick={()=>setCart((c)=>({...c,[item.id]:Math.max(0,(c[item.id]??0)-1)}))}>−</button><b>{cart[item.id]}</b><button aria-label={`Add one ${item.name}`} disabled={!!stockReadError||!posStock(item,selectedLocation,locations,inventory,(cart[item.id]??0)+1).ready} onClick={()=>clickPosItem(item)}>+</button></div></div>):<p className="muted">Add a bike to begin.</p>}<label>Customer<select value={selectedCustomer} onChange={(e)=>setSelectedCustomer(e.target.value)}><option value="">Guest sale</option>{customers.map((customer)=><option key={customer.id} value={customer.id}>{customer.name} · {customer.email}</option>)}</select></label><label>Discount code<input value={discountCode} onChange={(e)=>setDiscountCode(e.target.value.toUpperCase())} placeholder="WRIGHTISCOOL" /></label><div className="totals"><span>Subtotal</span><strong>{money(subtotal)}</strong><span>Discount</span><strong>−{money(discountPreview)}</strong><span>Tax · {((store?.tax_rate??0)*100).toFixed(2)}%</span><strong>{money(posTotals.tax)}</strong><span>Total</span><strong>{money(posTotals.total)}</strong></div><PosPayment supabase={supabase} employeeId={session.user.id} locationId={selectedLocation} customerId={selectedCustomer} lines={Object.entries(cart).filter(([,quantity])=>quantity>0).map(([item_id,quantity])=>({item_id,quantity}))} discountCode={discountCode} blockedReason={posBlocked} onPaid={loadPaidPosReceipt}/><p className="footnote">The {promoPercent}% code is first order only and is validated by the database at checkout.</p>{lastReceipt && <section className="pos-receipt"><h3>Receipt · Order {String(lastReceipt.order_number)}</h3><p>{String(lastReceipt.paid_at??lastReceipt.fulfilled_at??lastReceipt.created_at)}</p>{((lastReceipt.sales_order_lines as Row[])??[]).map((line,index)=><p key={index}>{String((line.items as Row)?.name)} · {String(line.quantity)} × {money(line.unit_price)}</p>)}<div className="totals"><span>Subtotal</span><b>{money(lastReceipt.subtotal)}</b><span>Discount</span><b>−{money(lastReceipt.discount_amount)}</b><span>Tax</span><b>{money(lastReceipt.tax_amount)}</b><span>Paid</span><b>{money(lastReceipt.total)}</b></div><button className="link-button" onClick={()=>{goTo("inventory");setSearch(String(lastReceipt.order_number));}}>View this sale in Inventory →</button></section>}</section></div>}
           {module === "inventory" && <>
-            <section className="panel"><div className="panel-heading"><div><h2>Inventory by item</h2><p>Select an item to view its location balances, make a confirmed manual adjustment, and review complete inventory activity.</p></div><button className="secondary" onClick={refresh}>Refresh</button></div><InventoryByItem rows={inventory.filter(matches)} movements={inventoryMovements} locations={locations} employees={employeeProfiles} orders={orders} purchaseOrders={purchaseOrders} returns={returns} busy={busy} onManualAdjust={(itemId,locationId,delta)=>runMutation(()=>manuallyAdjustStock(itemId,locationId,delta))}/></section>
+            <section className="panel"><div className="panel-heading"><div><h2>Inventory by item</h2><p>Select an item to view its location balances, make a confirmed manual adjustment, and review complete inventory activity.</p></div><button className="secondary" onClick={refresh}>Refresh</button></div><InventoryByItem rows={inventory.filter(row=>inventoryOrder?inventoryOrderItems.has(row.item_id):matches(row))} movements={inventoryMovements} financialEntries={financialEntries} financeError={financeReadError} movementError={movementReadError} focusedOrderId={inventoryOrder?.id?String(inventoryOrder.id):null} locations={locations} employees={employeeProfiles} orders={orders} purchaseOrders={purchaseOrders} returns={returns} busy={busy} onManualAdjust={(itemId,locationId,delta)=>runMutation(()=>manuallyAdjustStock(itemId,locationId,delta))}/></section>
             <div className="split-grid">
               <section className="panel"><h2>Cycle count or damage adjustment</h2><p className="muted">Scan an item, confirm its location, and post a reason-coded adjustment.</p><BarcodeScanner title="Scan inventory item" onScan={selectInventoryBarcode}/><label>Item<select value={adjustItem} onChange={(e)=>setAdjustItem(e.target.value)}>{items.map((item)=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select></label><label>Location<select value={adjustLocation} onChange={(e)=>setAdjustLocation(e.target.value)}>{locations.map((location)=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>Quantity change<input type="number" value={adjustDelta} onChange={(e)=>setAdjustDelta(Number(e.target.value))} /></label><label>Reason<select value={adjustReason} onChange={(e)=>setAdjustReason(e.target.value)}><option value="CYCLE_COUNT">Cycle count</option><option value="DAMAGE">Damage</option><option value="SHRINK">Shrink</option><option value="CORRECTION">Correction</option></select></label><p className="footnote">Enter a change: -2 for damaged units, +2 for found stock. Damage and shrinkage must reduce stock.</p><button className="primary" disabled={busy||!Number.isSafeInteger(adjustDelta)||adjustDelta===0||(["DAMAGE","SHRINK"].includes(adjustReason)&&adjustDelta>0)} onClick={()=>void runMutation(adjustStock)}>Post adjustment</button></section>
               <section className="panel"><h2>Location transfer</h2><p className="muted">Move stock while preserving its weighted average cost.</p><label>Item<select value={transferItem} onChange={(e)=>setTransferItem(e.target.value)}>{items.map((item)=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select></label><label>From<select value={transferFrom} onChange={(e)=>setTransferFrom(e.target.value)}>{locations.map((location)=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>To<select value={transferTo} onChange={(e)=>setTransferTo(e.target.value)}>{locations.map((location)=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>Quantity<input type="number" min="1" value={transferQuantity} onChange={(e)=>setTransferQuantity(Number(e.target.value))} /></label><button className="primary" onClick={()=>void runMutation(transferStock)}>Post transfer</button></section>
@@ -596,7 +623,9 @@ function Rows({rows,columns,moneyColumns=[],percentColumns=[]}:{rows:Row[];colum
   return <div className="table-scroll"><table><thead><tr>{columns.map(([key,title])=><th key={key}>{title}</th>)}</tr></thead><tbody>{rows.map((row,index)=><tr key={String(row.id??row.order_id??index)}>{columns.map(([key])=><td key={key}>{row[key]===null||row[key]===undefined?"—":moneyColumns.includes(key)?money(row[key]):percentColumns.includes(key)?`${(Number(row[key]??0)*100).toFixed(1)}%`:label(row[key])}</td>)}</tr>)}</tbody></table></div>;
 }
 
-function InventoryByItem({rows,movements,locations,employees,orders,purchaseOrders,returns,busy,onManualAdjust}:{rows:Row[];movements:Row[];locations:Location[];employees:EmployeeProfile[];orders:Row[];purchaseOrders:Row[];returns:Row[];busy:boolean;onManualAdjust:(itemId:string,locationId:string,delta:number)=>Promise<boolean>}) {
+function InventoryByItem({rows,movements,financialEntries,financeError,movementError,focusedOrderId,locations,employees,orders,purchaseOrders,returns,busy,onManualAdjust}:{rows:Row[];movements:Row[];financialEntries:Row[];financeError:string;movementError:string;focusedOrderId:string|null;locations:Location[];employees:EmployeeProfile[];orders:Row[];purchaseOrders:Row[];returns:Row[];busy:boolean;onManualAdjust:(itemId:string,locationId:string,delta:number)=>Promise<boolean>}) {
+  const [expandedOrderId,setExpandedOrderId]=useState<string|null>(null);
+  const isExpanded=(id:string)=>expandedOrderId===id||(focusedOrderId===id&&expandedOrderId!==`collapsed:${id}`);
   const grouped = new Map<string,{itemName:string;sku:string;locations:Row[]}>();
   for (const row of rows) {
     const itemId = String(row.item_id ?? `${row.sku ?? ""}-${row.item_name ?? ""}`);
@@ -607,16 +636,23 @@ function InventoryByItem({rows,movements,locations,employees,orders,purchaseOrde
   const items = [...grouped.entries()].sort(([,a],[,b]) => a.itemName.localeCompare(b.itemName) || a.sku.localeCompare(b.sku));
   if(!items.length) return <div className="empty-state">No inventory items match this view.</div>;
   return <div className="inventory-by-item">{items.map(([itemId,item]) => {
-    const report = inventoryActivityReport(movements.filter((movement) => String(movement.item_id) === itemId), locations, employees, {orders,purchaseOrders,returns});
-    return <details className="inventory-item-card" key={itemId} aria-label={`${item.itemName} inventory`}>
+    const report = inventoryActivityReport(movements.filter((movement) => String(movement.item_id) === itemId&&(!focusedOrderId||movement.reference_id===focusedOrderId)), locations, employees, {orders,purchaseOrders,returns});
+    return <details className="inventory-item-card" open={focusedOrderId?true:undefined} key={`${itemId}:${focusedOrderId??"all"}`} aria-label={`${item.itemName} inventory`}>
       <summary className="inventory-item-heading"><div><h3>{item.itemName}</h3><span>{item.sku}</span></div><small>{item.locations.length} {item.locations.length === 1 ? "location" : "locations"} · {report.length} {report.length === 1 ? "change" : "changes"}</small></summary>
       <div className="table-scroll"><table aria-label={`${item.itemName} inventory by location`}><thead><tr><th>Location</th><th>On hand</th><th>Reserved</th><th>Available</th><th>Value</th></tr></thead><tbody>{[...item.locations].sort((a,b) => String(a.location_name ?? "").localeCompare(String(b.location_name ?? ""))).map((location,index) => <tr key={String(location.location_id ?? index)}><td>{label(location.location_name)}</td><td>{label(location.on_hand)}</td><td>{label(location.reserved)}</td><td>{label(location.available)}</td><td>{money(location.inventory_value)}</td></tr>)}</tbody></table></div>
       <ManualInventoryAdjustment itemId={itemId} itemName={item.itemName} stock={item.locations} busy={busy} onAdjust={onManualAdjust}/>
-      <section className="inventory-adjustment-report" aria-label={`${item.itemName} inventory activity report`}><div className="inventory-report-heading"><div><h4>Inventory Activity Report</h4><p>Sales, returns, supplier receipts, production, transfers, and manual adjustments.</p></div><small>{report.length} {report.length === 1 ? "record" : "records"}</small></div>
-        {report.length ? <div className="table-scroll"><table><thead><tr><th>Date</th><th>Location / route</th><th>Change</th><th>Employee</th><th>Reason code</th></tr></thead><tbody>{report.map((entry) => <tr key={entry.id}><td>{formatMovementDate(entry.createdAt)}</td><td>{entry.location}</td><td><span className={`inventory-change ${entry.tone}`}>{entry.change}</span></td><td>{entry.employee}</td><td><strong>{entry.reasonCode}</strong></td></tr>)}</tbody></table></div> : <p className="inventory-report-empty">No inventory activity has been recorded for this item.</p>}
+      <section className="inventory-adjustment-report" aria-label={`${item.itemName} inventory activity report`}><div className="inventory-report-heading"><div><h4>Inventory Activity Report</h4><p>Sales, returns, supplier receipts, production, transfers, and manual adjustments. Select an order reference to see its saved financial figures.</p></div><small>{report.length} {report.length === 1 ? "record" : "records"}</small></div>
+        {movementError&&<p role="status">{movementError} Stock deductions are not confirmed.</p>}{report.length||focusedOrderId ? <div className="table-scroll"><table><thead><tr><th>Date</th><th>Location / route</th><th>Change</th><th>Employee</th><th>Reason code</th></tr></thead><tbody>{!report.length&&focusedOrderId&&<><tr><td colSpan={5}>No saved stock issue was found for this order and item. Check its fulfillment and payment status.</td></tr><InventorySaleFigures orderId={focusedOrderId} entries={financialEntries} error={financeError} expectedTax={orders.find(order=>order.id===focusedOrderId)?.tax_amount}/></>}{report.map((entry) => <Fragment key={entry.id}><tr><td>{formatMovementDate(entry.createdAt)}</td><td>{entry.location}</td><td><span className={`inventory-change ${entry.tone}`}>{entry.change}</span></td><td>{entry.employee}</td><td>{entry.orderId?<button type="button" className="link-button" aria-expanded={isExpanded(entry.orderId)} onClick={()=>setExpandedOrderId(isExpanded(entry.orderId!)?`collapsed:${entry.orderId}`:entry.orderId!)}>{entry.reasonCode}</button>:<strong>{entry.reasonCode}</strong>}</td></tr>{entry.orderId&&(isExpanded(entry.orderId))&&<InventorySaleFigures orderId={entry.orderId} entries={financialEntries} error={financeError} expectedTax={orders.find(order=>order.id===entry.orderId)?.tax_amount}/>}</Fragment>)}</tbody></table></div> : <p className="inventory-report-empty">No inventory activity has been recorded for this item.</p>}
       </section>
     </details>;
   })}</div>;
+}
+
+function InventorySaleFigures({orderId,entries,error,expectedTax}:{orderId:string;entries:Row[];error:string;expectedTax:unknown}){
+  const saved=entries.filter(entry=>entry.reference_id===orderId);
+  const net=(account:string)=>Math.round(saved.filter(entry=>entry.account===account).reduce((sum,entry)=>sum+Number(entry.credit)-Number(entry.debit),0)*100)/100;
+  const revenue=net("Revenue"),cost=-net("Cost of Goods Sold"),confirmed=saved.some(entry=>entry.account==="Revenue")&&saved.some(entry=>entry.account==="Cost of Goods Sold");
+  return <tr className="inventory-sale-figures"><td colSpan={5}>{error?<span>{error} Financial changes are not confirmed.</span>:!confirmed?<span>Saved revenue and cost entries could not both be confirmed for this sale. Refresh data or check payment posting.</span>:<><span><strong>Entire sale:</strong> Revenue <b>{money(revenue)}</b> · Cost of goods sold <b>{money(cost)}</b> · Gross profit <b>{money(Math.round((revenue-cost)*100)/100)}</b> · Tax collected <b>{saved.some(entry=>entry.account==="Sales Tax Payable")?money(net("Sales Tax Payable")):expectedTax!==null&&expectedTax!==undefined&&Number(expectedTax)===0?money(0):"Not confirmed"}</b></span><small>Saved financial entries, updated automatically. Tax is separate from revenue; returns have separate postings.</small></>}</td></tr>;
 }
 
 function ManualInventoryAdjustment({itemId,itemName,stock,busy,onAdjust}:{itemId:string;itemName:string;stock:Row[];busy:boolean;onAdjust:(itemId:string,locationId:string,delta:number)=>Promise<boolean>}) {
@@ -626,7 +662,7 @@ function ManualInventoryAdjustment({itemId,itemName,stock,busy,onAdjust}:{itemId
   return <section className="manual-adjustment"><button className="secondary" onClick={()=>setOpen(current=>!current)}>{open?'Close manual adjustment':`Manually adjust ${itemName}`}</button>{open&&<div className="manual-adjustment-form"><div><h4>Manual inventory adjustment</h4><p>Use this only for a verified correction that is not a cycle count, damage event, transfer, or supplier receipt.</p></div><label>Location<select value={locationId} onChange={event=>{setLocationId(event.target.value);setConfirmed(false);}}>{stock.map(row=><option key={String(row.location_id)} value={String(row.location_id)}>{String(row.location_name)} · {String(row.on_hand)} on hand</option>)}</select></label><label>Quantity change<input aria-label={`Manual quantity change for ${itemName}`} type="number" step="1" value={delta} onChange={event=>{setDelta(event.target.value);setConfirmed(false);}} placeholder="For example, -2 or 5"/></label>{delta&&!validQuantity&&<p className="footnote" role="alert">Enter a whole, non-zero quantity change.</p>}<label className="manual-confirm"><input type="checkbox" checked={confirmed} disabled={!quantity} onChange={event=>setConfirmed(event.target.checked)}/><span>I confirm this will change {itemName} at {String(location?.location_name??'the selected location')} by {quantity>0?`+${quantity}`:quantity||'the entered quantity'}.</span></label><button className="primary" disabled={busy||!validQuantity||!confirmed} onClick={()=>void submit()}>{busy?'Posting adjustment…':'Post confirmed manual adjustment'}</button></div>}</section>;
 }
 
-type InventoryActivityReportEntry = { id:string; createdAt:string; location:string; change:string; employee:string; reasonCode:string; tone:"positive"|"negative"|"transfer" };
+type InventoryActivityReportEntry = { id:string; createdAt:string; location:string; change:string; employee:string; reasonCode:string; orderId?:string; tone:"positive"|"negative"|"transfer" };
 
 function inventoryActivityReport(movements:Row[],locations:Location[],employees:EmployeeProfile[],references:{orders:Row[];purchaseOrders:Row[];returns:Row[]}) {
   const locationNames = new Map(locations.map((location) => [location.id,location.name]));
@@ -645,6 +681,7 @@ function inventoryActivityReport(movements:Row[],locations:Location[],employees:
       location:locationNames.get(String(movement.location_id)) ?? "Unknown location",
       change:quantity > 0 ? `+${quantity}` : String(quantity),reasonCode:inventoryReasonCode(movement,references),
       employee:employeeNames.get(String(movement.actor_id)) || "System / imported record",
+      orderId:movement.reference_type==="sales_order"?String(movement.reference_id):undefined,
       tone:quantity > 0 ? "positive" : "negative",
     });
   }
@@ -659,7 +696,8 @@ function inventoryActivityReport(movements:Row[],locations:Location[],employees:
       const toName = to ? locationNames.get(String(to.location_id)) ?? "Unknown location" : "Unknown destination";
       report.push({
         id:`${key}-${index}`,createdAt:String(movement.created_at ?? ""),
-        location:`${fromName} → ${toName}`,change:String(Math.abs(Number(movement.quantity_delta))),employee:employeeNames.get(String(movement.actor_id)) || "System / imported record",reasonCode:"TRANSFER",tone:"transfer",
+        location:`${fromName} → ${toName}`,change:String(Math.abs(Number(movement.quantity_delta))),employee:employeeNames.get(String(movement.actor_id)) || "System / imported record",
+      reasonCode:"TRANSFER",tone:"transfer",
       });
     }
   }

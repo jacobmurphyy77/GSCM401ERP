@@ -2,12 +2,13 @@ import type { Page, WebSocketRoute } from '@playwright/test';
 type Frame={topic:string;event:string;payload:Record<string,unknown>;ref:string|null;join_ref?:string|null};
 /** Isolated Phoenix/Broadcast wire fixture. It relays opaque ciphertext and never calls Supabase. */
 export function phoneRelay() {
-  const clients=new Set<{socket:WebSocketRoute;page:Page;v2:boolean;joins:Map<string,string|null|undefined>}>(),dropped=new Set<Page>();
+  const clients=new Set<{socket:WebSocketRoute;page:Page;v2:boolean;joins:Map<string,string|null|undefined>;changes:Map<string,{id:number;table:string}[]>}>(),dropped=new Set<Page>();
   return {
     dropTo(page:Page,drop:boolean){if(drop)dropped.add(page);else dropped.delete(page);},
+    emitChange(table:string){let delivered=0;for(const client of clients)for(const [topic,changes]of client.changes){const ids=changes.filter(change=>change.table===table).map(change=>change.id);if(!ids.length)continue;const payload={ids,data:{schema:'public',table,type:'INSERT',commit_timestamp:new Date().toISOString(),columns:[],record:{},old_record:{},errors:null}};client.socket.send(JSON.stringify(client.v2?[client.joins.get(topic)??null,null,topic,'postgres_changes',payload]:{topic,event:'postgres_changes',payload,ref:null,join_ref:client.joins.get(topic)}));delivered++;}return delivered;},
     async attach(page:Page){
       await page.routeWebSocket(/supabase\.co.*realtime\/v1\/websocket/,socket=>{
-        const client={socket,page,v2:false,joins:new Map<string,string|null|undefined>()};clients.add(client);
+        const client={socket,page,v2:false,joins:new Map<string,string|null|undefined>(),changes:new Map<string,{id:number;table:string}[]>()};clients.add(client);
         socket.onClose(()=>clients.delete(client));
         socket.onMessage(raw=>{
           let m:Frame;
@@ -25,9 +26,10 @@ export function phoneRelay() {
           if(m.event==='phx_join'){
             client.joins.set(m.topic,m.join_ref);
             const config=m.payload.config as {postgres_changes?:Record<string,unknown>[]} | undefined;
+            client.changes.set(m.topic,(config?.postgres_changes??[]).map((change,index)=>({id:index+1,table:String(change.table)})));
             reply({postgres_changes:(config?.postgres_changes??[]).map((change,index)=>({...change,id:index+1}))});return;
           }
-          if(m.event==='phx_leave'){client.joins.delete(m.topic);reply();return;}
+          if(m.event==='phx_leave'){client.joins.delete(m.topic);client.changes.delete(m.topic);reply();return;}
           if(m.event==='heartbeat'){reply();return;}
           if(m.event==='broadcast'){
             for(const receiver of clients)if(receiver!==client&&receiver.joins.has(m.topic)&&!dropped.has(receiver.page)){
