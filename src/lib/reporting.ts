@@ -6,7 +6,7 @@ export type ReportOrder = { id: string; order_number: ReportNumber; location_id:
 export type ReportReturn = { id: string; order_id: string; item_id: string; location_id: string; quantity: ReportNumber; created_at: string };
 export type ReportEntry = { id: string; entry_date: string; account: string; debit: ReportNumber; credit: ReportNumber; reference_type: string; reference_id: string | null; location_id?: string | null; item_id?: string | null };
 export type ReportStock = { item_id: string; item_name: string; sku: string; location_id: string; location_name: string; on_hand: ReportNumber; reserved: ReportNumber; available: ReportNumber; average_cost: ReportNumber };
-export type ReportWorkOrder = { id: string; work_number: ReportNumber; item_id: string; location_id: string; quantity_started: ReportNumber; quantity_good: ReportNumber; quantity_scrapped: ReportNumber; status: string; started_at: string | null; finished_at: string | null; quality_reason: string | null; rolled_up_cost: ReportNumber; created_at: string };
+export type ReportWorkOrder = { id: string; work_number: ReportNumber; item_id: string; location_id: string; quantity_started: ReportNumber; quantity_good: ReportNumber; quantity_scrapped: ReportNumber; quantity_reworked: ReportNumber; status: string; started_at: string | null; finished_at: string | null; scheduled_finish_at: string | null; quality_reason_code: string | null; quality_reason: string | null; rolled_up_cost: ReportNumber; is_demo_history: boolean; created_at: string };
 export type ReportSupplier = { id: string; name: string; quoted_lead_days: ReportNumber; payment_terms_days: ReportNumber };
 export type ReportPurchase = { id: string; po_number: ReportNumber; supplier_id: string; location_id: string; status: string; ordered_at: string; expected_at: string; received_at: string | null; due_at: string | null; amount: ReportNumber; purchase_order_lines: { item_id: string; quantity_ordered: ReportNumber; quantity_received: ReportNumber; unit_cost: ReportNumber }[] };
 export type ReportPayment = { id: string; purchase_order_id: string; amount: ReportNumber; payment_reference: string; paid_at: string };
@@ -178,11 +178,17 @@ export function buildReports(data: ReportData, filters: ReportFilters, today = n
 
   const workOrders = data.workOrders.filter((row) => isInReportPeriod(row.created_at, filters) && matchesLocation(row.location_id) && matchesItem(row.item_id));
   const completed = workOrders.filter((row) => row.finished_at && row.status === "completed");
+  const incomplete = workOrders.filter((row) => row.status !== "completed");
   const good = completed.reduce((sum, row) => sum + reportNumber(row.quantity_good), 0);
   const scrap = completed.reduce((sum, row) => sum + reportNumber(row.quantity_scrapped), 0);
+  const reworked = completed.reduce((sum, row) => sum + reportNumber(row.quantity_reworked), 0);
+  const accounted = good + scrap + reworked;
+  const scheduled = completed.filter((row) => row.scheduled_finish_at);
+  const onTime = scheduled.filter((row) => Date.parse(row.finished_at!) <= Date.parse(row.scheduled_finish_at!)).length;
+  const overdueIncomplete = incomplete.filter((row) => row.scheduled_finish_at && row.status !== "cancelled" && Date.parse(row.scheduled_finish_at) < Date.parse(`${today}T23:59:59Z`)).length;
   const elapsed = completed.flatMap((row) => { const minutes = row.started_at && row.finished_at ? (Date.parse(row.finished_at) - Date.parse(row.started_at)) / 60000 : 0; return minutes > 0 ? [{ minutes, good: reportNumber(row.quantity_good) }] : []; });
   const elapsedMinutes = elapsed.reduce((sum, row) => sum + row.minutes, 0);
-  const production = { workOrders, completed: completed.length, started: workOrders.reduce((sum, row) => sum + reportNumber(row.quantity_started), 0), good, scrap, yield: good + scrap ? good / (good + scrap) : null, scrapRate: good + scrap ? scrap / (good + scrap) : null, averageMinutes: elapsed.length ? elapsedMinutes / elapsed.length : null, unitsPerHour: elapsedMinutes ? elapsed.reduce((sum, row) => sum + row.good, 0) / elapsedMinutes * 60 : null };
+  const production = { workOrders, completed: completed.length, incomplete: incomplete.length, overdueIncomplete, started: workOrders.reduce((sum, row) => sum + reportNumber(row.quantity_started), 0), good, scrap, reworked, qualityLosses: scrap + reworked, yield: accounted ? good / accounted : null, scrapRate: accounted ? scrap / accounted : null, reworkRate: accounted ? reworked / accounted : null, onTime, scheduled: scheduled.length, onTimeRate: scheduled.length ? onTime / scheduled.length : null, averageMinutes: elapsed.length ? elapsedMinutes / elapsed.length : null, unitsPerHour: elapsedMinutes ? elapsed.reduce((sum, row) => sum + row.good, 0) / elapsedMinutes * 60 : null };
 
   const supplierScores = data.suppliers.filter((supplier) => !filters.supplierId || supplier.id === filters.supplierId).map((supplier) => {
     const purchases = data.purchaseOrders.filter((po) => po.supplier_id === supplier.id && po.status !== "cancelled" && isInReportPeriod(po.ordered_at, filters) && matchesLocation(po.location_id) && (!filters.itemId || po.purchase_order_lines.some((line) => line.item_id === filters.itemId)));

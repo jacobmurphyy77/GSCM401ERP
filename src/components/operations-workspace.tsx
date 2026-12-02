@@ -19,7 +19,7 @@ import { OrdersWorkspace, OrderJourneyDrawer, orderNextStep, type EmployeeOrder,
 import { ReceivingWorkspace } from "./receiving-workspace";
 import { PosPayment } from "./pos-payment";
 import dynamic from "next/dynamic";
-import { ProductionCompletion } from "./production-completion";
+import { ProductionOrderCard, type ProductionNote, type ProductionOrder } from "./production-order-card";
 import { ProductionCapacityIndicator } from "./production-capacity";
 import { productionCapacity } from "@/src/lib/production-capacity";
 import { PurchaseOrderForm, type PurchaseSubmission } from "./purchase-order-form";
@@ -46,6 +46,7 @@ const modules: { id: ModuleKey; label: string; subtab?: boolean }[] = [
 
 const money = (value: unknown) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(value ?? 0));
 const label = (value: unknown) => String(value ?? "—").replaceAll("_", " ");
+const defaultProductionTarget = () => { const value=new Date(Date.now()+24*60*60*1000);value.setMinutes(0,0,0);return new Date(value.getTime()-value.getTimezoneOffset()*60000).toISOString().slice(0,16); };
 
 export default function OperationsWorkspace() {
   const supabase = useMemo(() => createClient(), []);
@@ -76,6 +77,7 @@ export default function OperationsWorkspace() {
   const [supplierChoices, setSupplierChoices] = useState<Supplier[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<Row[]>([]);
   const [workOrders, setWorkOrders] = useState<Row[]>([]);
+  const [productionNotes, setProductionNotes] = useState<ProductionNote[]>([]);
   const [returns, setReturns] = useState<Row[]>([]);
   const [shipments, setShipments] = useState<Row[]>([]);
   const [selectedLocation, setSelectedLocation] = useState("");
@@ -87,6 +89,7 @@ export default function OperationsWorkspace() {
   const [purchaseDraftVersion, setPurchaseDraftVersion] = useState(0);
   const [selectedBike, setSelectedBike] = useState("");
   const [productionQuantity, setProductionQuantity] = useState(1);
+  const [productionTarget, setProductionTarget] = useState(defaultProductionTarget);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [cart, setCart] = useState<Record<string, number>>({});
@@ -150,7 +153,7 @@ export default function OperationsWorkspace() {
     const version=++refreshVersion.current;
     setRefreshing(true);
     try {
-    const [itemResult, locationResult, customerResult, employeeResult, stockResult, movementResult, orderResult, mrpResult, supplierResult, supplierChoicesResult, poResult, workResult, returnResult, shipmentResult, discountResult, dispatchResult, readiness, snapshotResult] = await Promise.all([
+    const [itemResult, locationResult, customerResult, employeeResult, stockResult, movementResult, orderResult, mrpResult, supplierResult, supplierChoicesResult, poResult, workResult, noteResult, returnResult, shipmentResult, discountResult, dispatchResult, readiness, snapshotResult] = await Promise.all([
       supabase.from("items").select("*").eq("active", true).order("name"),
       supabase.from("locations").select("id,name,city,location_type,tax_rate,postal_code").eq("active", true).order("name"),
       supabase.from("customers").select("id,name,email").order("name"),
@@ -162,7 +165,8 @@ export default function OperationsWorkspace() {
       supabase.from("supplier_scorecard").select("*", { count: "exact" }),
       supabase.from("suppliers").select("id,name").eq("active", true).order("name"),
       readAllRows((from,to) => supabase.from("purchase_orders").select("id,po_number,supplier_id,location_id,status,ordered_at,expected_at,received_at,amount,created_by,purchase_order_lines(id,item_id,quantity_ordered,quantity_received,unit_cost)").order("created_at", { ascending: false }).range(from,to)),
-      readAllRows((from,to) => supabase.from("production_orders").select("id,work_number,item_id,location_id,quantity_started,quantity_good,quantity_scrapped,status,started_at,finished_at,quality_reason,rolled_up_cost").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("production_orders").select("id,work_number,item_id,location_id,quantity_started,quantity_good,quantity_scrapped,quantity_reworked,status,started_at,finished_at,scheduled_finish_at,quality_reason_code,quality_reason,rolled_up_cost,is_demo_history,created_at").order("created_at", { ascending: false }).range(from,to)),
+      readAllRows((from,to) => supabase.from("production_order_notes").select("id,production_order_id,note,created_by,created_at").order("created_at", { ascending: false }).range(from,to)),
       readAllRows((from,to) => supabase.from("returns").select("id,order_id,item_id,location_id,quantity,reason_code,disposition,refund_amount,created_at,items(name),sales_orders(order_number)").order("created_at", { ascending: false }).range(from,to)),
       readAllRows((from,to) => supabase.from("shipments").select("id,order_id,status,tracking_code,estimated_at,updated_at,shipment_events(status,note,occurred_at),sales_orders(order_number)").order("updated_at", { ascending: false }).range(from,to)),
       supabase.from("discounts").select("percent_off").eq("code", "WRIGHTISCOOL").eq("active", true).maybeSingle(),
@@ -174,7 +178,7 @@ export default function OperationsWorkspace() {
     if (snapshotResult.error || !snapshotResult.data) setSupplyError('The live supply check could not refresh. Use Refresh to retry.');
     else { setSupplySnapshot(snapshotResult.data as PlanSnapshot); setSupplyError(''); }
     setDispatchReady(!dispatchResult.error);
-    const failed = [itemResult,locationResult,customerResult,employeeResult,stockResult,movementResult,orderResult,mrpResult,supplierResult,supplierChoicesResult,poResult,workResult,returnResult,shipmentResult].filter((result) => result.error);
+    const failed = [itemResult,locationResult,customerResult,employeeResult,stockResult,movementResult,orderResult,mrpResult,supplierResult,supplierChoicesResult,poResult,workResult,noteResult,returnResult,shipmentResult].filter((result) => result.error);
     if (failed.length) setWorkspaceLoadError(`Some workspace data could not refresh: ${failed[0].error?.message}. Displayed balances may be out of date.`);
     else {setWorkspaceLoadError("");setWorkspaceUpdatedAt(new Date().toISOString());}
     if (itemResult.data) setItems(itemResult.data as Item[]);
@@ -212,6 +216,7 @@ export default function OperationsWorkspace() {
       setPurchaseOrders((poResult.data as Row[]).map(po=>({...po,delivery_recorded:dispatchResult.error?undefined:sent.has(String(po.id))})));
     }
     if (workResult.data) setWorkOrders(workResult.data as Row[]);
+    if (noteResult.data) setProductionNotes(noteResult.data as ProductionNote[]);
     if (returnResult.data) setReturns((returnResult.data as Row[]).map((row) => ({
       ...row,
       item_name: (row.items as { name?: string } | null)?.name ?? row.item_id,
@@ -256,6 +261,7 @@ export default function OperationsWorkspace() {
       .on("postgres_changes", { event: "*", schema: "public", table: "shipment_events" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "purchase_orders" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "production_orders" }, queueRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "production_order_notes" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "items" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "returns" }, queueRefresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "shipments" }, queueRefresh)
@@ -339,15 +345,30 @@ export default function OperationsWorkspace() {
 
   async function createProductionOrder() {
     if(!selectedBike||!selectedWarehouse) return setNotice("Choose a bike and warehouse.");
+    const target=new Date(productionTarget);
+    if(!productionTarget||Number.isNaN(target.getTime())||target.getTime()<=Date.now())throw new Error("Choose a future target finish time.");
     if(refreshing||supplyError||!productionCapacity(supplySnapshot,selectedBike,selectedWarehouse,productionQuantity).canRelease) throw new Error("Refresh warehouse stock and resolve the parts shortage before releasing this build.");
-    const {error}=await supabase.rpc(plannedOrderId ? "create_order_production" : "create_production_order",{...(plannedOrderId ? {p_order_id:plannedOrderId} : {}),p_item_id:selectedBike,p_location_id:selectedWarehouse,p_quantity:Number(productionQuantity)});
+    const {error}=await supabase.rpc(plannedOrderId ? "create_order_production" : "create_production_order",{...(plannedOrderId ? {p_order_id:plannedOrderId} : {}),p_item_id:selectedBike,p_location_id:selectedWarehouse,p_quantity:Number(productionQuantity),p_scheduled_finish_at:target.toISOString()});
     setNotice(error?.message??"Production order released."); if(!error) { setPlannedOrderId(null); await refresh(); }
   }
 
-  async function finishProductionOrder(work:Row,good:number,scrapped:number,reason:string) {
-    const {data,error}=await supabase.rpc("complete_production_order",{p_work_order_id:work.id,p_good:good,p_scrapped:scrapped,p_quality_reason:reason||null});
+  async function startProductionOrder(work:Row) {
+    const {error}=await supabase.rpc("start_production_order",{p_work_order_id:work.id});
     if(error)throw new Error(error.message);
-    setNotice(`Production completed. Rolled-up component cost: ${money(data)}.`); {setWorkHandoff({text:"Build completed. Finished bikes are in warehouse inventory. Transfer them to the storefront before fulfilling storefront bike orders.",module:"inventory",label:"Open inventory transfers"}); await refresh();}
+    setNotice(`WO-${work.work_number} started. Its elapsed-time clock is running.`);await refresh();
+  }
+
+  async function finishProductionOrder(work:Row,good:number,scrapped:number,reworked:number,reasonCode:string,reason:string) {
+    const {data,error}=await supabase.rpc("complete_production_order",{p_work_order_id:work.id,p_good:good,p_scrapped:scrapped,p_reworked:reworked,p_quality_reason_code:reasonCode||null,p_quality_reason:reason||null});
+    if(error)throw new Error(error.message);
+    const perGood=good>0?` · ${money(Number(data)/good)} per good bike`:"";
+    setNotice(`Production completed. Total rolled-up component cost: ${money(data)}${perGood}.`); {setWorkHandoff({text:"Build completed. Finished bikes are in warehouse inventory. Transfer them to the storefront before fulfilling storefront bike orders.",module:"inventory",label:"Open inventory transfers"}); await refresh();}
+  }
+
+  async function addProductionNote(work:Row,note:string) {
+    const {error}=await supabase.rpc("add_production_order_note",{p_work_order_id:work.id,p_note:note});
+    if(error)throw new Error(error.message);
+    setNotice(`Note added to WO-${work.work_number} for all employees.`);await refresh();
   }
 
   async function adjustStock() {
@@ -500,6 +521,7 @@ export default function OperationsWorkspace() {
   const returnLines = (selectedReturnOrder?.sales_order_lines as Row[] | undefined) ?? [];
   const unshippedOrders = activeOrders.filter((row) => !row.shipments || (Array.isArray(row.shipments) && row.shipments.length === 0));
   const itemName = (id: unknown) => items.find((item) => item.id === id)?.name ?? String(id ?? "—");
+  const locationName = (id: unknown) => locations.find((location) => location.id === id)?.name ?? String(id ?? "—");
   const visibleModules = modules.filter((entry)=>entry.id!=="employees"||profile?.role==="manager");
   const matches = (row: Row) => (!focusRecord || [row.id,row.order_id,row.purchase_order_id,row.item_id,row.component_item_id].includes(focusRecord)) && (!search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
   const variantFamilies = new Set(items.filter((item)=>item.compatible_bike_id).map((item)=>item.component_family));
@@ -546,9 +568,9 @@ export default function OperationsWorkspace() {
           {module === "employees" && profile?.role==="manager" && <EmployeeManagement role={String(profile.role)} onChanged={()=>void refresh()}/>}
           {module === "system" && <>{!operationsReady&&profile?.role==="manager"&&<section className="panel"><h2>Operations database update pending</h2><p>The new catalog, atomic exchange, pickup, and supplier-payment workflows are prepared in the repository release guide. Existing orders and inventory remain available.</p><a href="https://github.com/jacobmurphyy77/GSCM401ERP/blob/main/docs/ERP-RELEASE.md" target="_blank" rel="noreferrer">Open operations release guide</a></section>}<section className="panel"><h2>System & tools</h2><p className="muted">Wasatch Cycle Works connects customer orders, shared inventory, purchasing, production, and financial records.</p><div className="system-tools"><article><h3>Application</h3><p>Next.js · TypeScript · React</p><p>Hosted on GitHub Pages</p></article><article><h3>Data & access</h3><p>Supabase PostgreSQL · Auth · Realtime · Edge Functions</p></article><article><h3>Payments & scanning</h3><p>Stripe sandbox Checkout · Code 128 labels · ZXing camera scanner</p></article><article><h3>Development</h3><p>Built with OpenAI Codex and GitHub.</p><a href="https://github.com/jacobmurphyy77/GSCM401ERP" target="_blank" rel="noreferrer">View source and setup documentation</a></article></div></section><section className="panel"><h2>How the ERP connects</h2><dl><dt>Material requirements</dt><dd>Confirmed bike demand × component quantity per BOM, netted against unreserved stock and incoming purchase orders.</dd><dt>Order-by date</dt><dd>The requirement date moved earlier by the component’s stored lead time.</dd><dt>Financial results</dt><dd>Revenue reflects stored selling prices and discounts. Sales tax is tracked separately; COGS follows the item’s stored inventory cost.</dd><dt>Production quality</dt><dd>Good units, scrap, and actual start/finish times drive yield and throughput measures.</dd></dl></section><EmployeePasswordChange/></>}
           {module === "production" && <>
-            <div className="split-grid"><section className="panel"><h2>Release production order</h2><p className="muted">Releasing a build issues its parts into work in process. Completing it adds finished bikes.</p><label>Finished bike<select value={selectedBike} onChange={(e)=>setSelectedBike(e.target.value)}>{items.filter(item=>item.item_type==="bike").map(item=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select></label><label>Warehouse<select value={selectedWarehouse} onChange={e=>setSelectedWarehouse(e.target.value)}>{locations.filter(location=>location.location_type==="warehouse").map(location=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>Quantity to build<input type="number" min="1" step="1" value={productionQuantity} onChange={e=>setProductionQuantity(Number(e.target.value))}/></label><ProductionCapacityIndicator capacity={buildCapacity} error={supplyError} refreshing={refreshing}/><button className="primary" disabled={busy||refreshing||!buildCapacity.canRelease} onClick={()=>void runMutation(createProductionOrder)}>Release work order</button></section>
+            <div className="split-grid"><section className="panel"><h2>Release production order</h2><p className="muted">Releasing a build issues its parts into work in process. An employee starts the elapsed-time clock when assembly actually begins.</p><label>Finished bike<select value={selectedBike} onChange={(e)=>setSelectedBike(e.target.value)}>{items.filter(item=>item.item_type==="bike").map(item=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select></label><label>Warehouse<select value={selectedWarehouse} onChange={e=>setSelectedWarehouse(e.target.value)}>{locations.filter(location=>location.location_type==="warehouse").map(location=><option key={location.id} value={location.id}>{location.name}</option>)}</select></label><label>Quantity to build<input type="number" min="1" step="1" value={productionQuantity} onChange={e=>setProductionQuantity(Number(e.target.value))}/></label><label>Target finish<input type="datetime-local" required value={productionTarget} onChange={e=>setProductionTarget(e.target.value)}/></label><ProductionCapacityIndicator capacity={buildCapacity} error={supplyError} refreshing={refreshing}/><button className="primary" disabled={busy||refreshing||!buildCapacity.canRelease||!productionTarget} onClick={()=>void runMutation(createProductionOrder)}>Release work order</button></section>
             <section className="panel production-parts-panel"><h2>Parts for this build</h2><p className="muted">Stored bill of materials × the quantity to build. Incoming parts are not yet available to issue.</p><div className="table-scroll"><table><thead><tr><th>Part</th><th>Per bike</th><th>Needed</th><th>Available</th><th>On PO</th><th>Bikes supported</th><th>Next step</th></tr></thead><tbody>{buildRequirements.map(row=><tr key={row.itemId} className={row.limiting?"production-limiting-row":undefined}><td>{row.name}</td><td>{row.perBike}</td><td>{row.required??"—"}</td><td>{row.available}<small>{row.onHand} on hand − {row.reserved} reserved</small></td><td>{row.incoming}</td><td><strong>{row.bikesPossible}</strong>{row.limiting&&<small className="production-limiting-label">Limiting part</small>}</td><td>{row.buy!==null&&row.buy>0?<button className="link-button" onClick={()=>reviewSupplyAction({module:"purchasing",itemId:row.itemId,locationId:selectedWarehouse,quantity:row.buy??0,orderId:plannedOrderId??undefined})}>Review purchase →</button>:row.missing!==null&&row.missing>0?<button className="link-button" onClick={()=>goTo("receiving")}>Open Receiving →</button>:row.required===null?"Enter quantity":"Ready"}</td></tr>)}</tbody></table></div></section></div>
-            <section className="panel"><h2>Production orders</h2>{workOrders.filter(matches).length?workOrders.filter(matches).map(work=><article className="panel" key={String(work.id)}><div><strong>WO-{String(work.work_number)}</strong><p>{itemName(work.item_id)} · {String(work.quantity_started)} started · {label(work.status)}</p><p className="muted">{work.finished_at?`Good ${work.quantity_good} · Scrapped ${work.quantity_scrapped} · Material cost ${money(work.rolled_up_cost)}`:`Material value in this active build: ${money(work.rolled_up_cost)}`}</p></div>{["released","in_progress"].includes(String(work.status))&&<ProductionCompletion workNumber={String(work.work_number)} started={Number(work.quantity_started)} busy={busy} onComplete={(good,scrap,reason)=>runMutation(()=>finishProductionOrder(work,good,scrap,reason))}/>}</article>):<div className="empty-state">No production orders yet.</div>}</section>
+            <section className="panel production-orders-section"><div className="panel-heading"><div><h2>Production orders</h2><p className="muted">Start work, monitor elapsed time, record quality outcomes, and leave shared employee notes.</p></div><button className="secondary" onClick={()=>goTo("reports")}>Open production report →</button></div>{workOrders.filter(matches).length?workOrders.filter(matches).map(work=><ProductionOrderCard key={String(work.id)} work={work as ProductionOrder} itemName={itemName(work.item_id)} locationName={locationName(work.location_id)} notes={productionNotes.filter(note=>note.production_order_id===work.id)} employeeNames={new Map(employeeProfiles.map(employee=>[employee.id,employee.display_name]))} busy={busy} onStart={()=>runMutation(()=>startProductionOrder(work))} onComplete={(good,scrap,reworked,reasonCode,reason)=>runMutation(()=>finishProductionOrder(work,good,scrap,reworked,reasonCode,reason))} onAddNote={note=>runMutation(()=>addProductionNote(work,note))}/>):<div className="empty-state">No production orders yet.</div>}</section>
           </>}
           {module === "purchasing" && <>
             <PurchaseOrderForm key={purchaseDraftVersion} items={items} suppliers={supplierChoices} warehouses={locations.filter(location=>location.location_type==="warehouse")} employeeId={session.user.id} initialSupplier={selectedSupplier} initialWarehouse={selectedWarehouse} initialItem={purchaseDraftVersion?selectedComponent:undefined} initialQuantity={purchaseQuantity} linkedOrder={plannedOrderId??undefined} busy={busy} onCreate={draft=>runMutation(()=>createPurchaseOrder(draft))}/>

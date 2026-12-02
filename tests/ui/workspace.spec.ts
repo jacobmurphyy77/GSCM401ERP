@@ -92,8 +92,17 @@ async function setup(page: Page, authenticated = true, pos?: PosMock, workflow?:
       }
       if(name==='complete_production_order'){
         const work=tables.production_orders.find(row=>row.id===body.p_work_order_id)!;
-        Object.assign(work,{quantity_good:body.p_good,quantity_scrapped:body.p_scrapped,quality_reason:body.p_quality_reason,status:'completed',finished_at:new Date().toISOString()});
+        Object.assign(work,{quantity_good:body.p_good,quantity_scrapped:body.p_scrapped,quantity_reworked:body.p_reworked,quality_reason_code:body.p_quality_reason_code,quality_reason:body.p_quality_reason,status:'completed',finished_at:new Date().toISOString()});
         return route.fulfill({status:200,headers,body:JSON.stringify(work.rolled_up_cost)});
+      }
+      if(name==='start_production_order'){
+        const work=tables.production_orders.find(row=>row.id===body.p_work_order_id)!;Object.assign(work,{status:'in_progress',started_at:new Date().toISOString()});
+        return route.fulfill({status:200,headers,body:JSON.stringify(work.started_at)});
+      }
+      if(name==='add_production_order_note'){
+        const notes=tables.production_order_notes??(tables.production_order_notes=[]),id=`note-${notes.length}`;
+        notes.push({id,production_order_id:body.p_work_order_id,note:body.p_note,created_by:manager.id,created_at:new Date().toISOString()});
+        return route.fulfill({status:200,headers,body:JSON.stringify(id)});
       }
       if(name==='record_purchase_order_dispatch'){
         const records=tables.purchase_order_dispatches??(tables.purchase_order_dispatches=[]);
@@ -555,14 +564,27 @@ test('supplier payment acknowledgement uses the saved balance rather than report
 
 test('production output belongs to one work order and accounts for all started units',async({page})=>{
   const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[],requests:[]};const first=tables.production_orders[0];
+  Object.assign(first,{status:'in_progress',quantity_reworked:0,scheduled_finish_at:'2026-12-03T20:00:00Z',is_demo_history:false});
   tables.production_orders.push({...first,id:'94000000-0000-0000-0000-000000000001',work_number:2,quantity_started:5});
   const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Production',exact:true}).click();
   await page.getByText(`Record result for WO-${first.work_number}`,{exact:true}).click();await page.getByText('Record result for WO-2',{exact:true}).click();
   const good=page.getByLabel(`Good units for WO-${first.work_number}`),post=page.getByRole('button',{name:`Complete WO-${first.work_number}`,exact:true});
   await expect(good).toHaveValue(String(first.quantity_started));await expect(page.getByLabel('Good units for WO-2')).toHaveValue('5');
-  await good.fill('0.5');await expect(post).toBeDisabled();await good.fill('0');await expect(post).toBeDisabled();await page.getByLabel(`Scrap reason for WO-${first.work_number}`).fill('FRAME_DAMAGE');await post.click();
+  await good.fill('0.5');await expect(post).toBeDisabled();await good.fill('0');await expect(post).toBeDisabled();await page.getByLabel(`Quality reason code for WO-${first.work_number}`).selectOption('FAILED_INSPECTION');await page.getByLabel(`Quality details for WO-${first.work_number}`).fill('Frame failed inspection');await post.click();
   await expect(page.getByLabel('Good units for WO-2')).toHaveValue('5');
-  const call=workflow.requests!.find(call=>call.name==='complete_production_order')!;expect(call.body.p_good).toBe(0);expect(call.body.p_scrapped).toBe(Number(first.quantity_started));expect(unexpected).toEqual([]);
+  const call=workflow.requests!.find(call=>call.name==='complete_production_order')!;expect(call.body.p_good).toBe(0);expect(call.body.p_scrapped).toBe(Number(first.quantity_started));expect(call.body.p_reworked).toBe(0);expect(call.body.p_quality_reason_code).toBe('FAILED_INSPECTION');expect(unexpected).toEqual([]);
+});
+
+test('employees start the work-order clock and share production notes',async({page})=>{
+  const tables=structuredClone(data),workflow:WorkflowState={tables,mutations:[],requests:[]},work=tables.production_orders[0];
+  Object.assign(work,{status:'released',started_at:null,quantity_reworked:0,scheduled_finish_at:'2026-12-03T20:00:00Z',is_demo_history:false});tables.production_order_notes=[];
+  const unexpected=await employee(page,undefined,workflow);await page.getByRole('button',{name:'Production',exact:true}).click();
+  const card=page.getByRole('article',{name:`Work order WO-${work.work_number}`});await expect(card).toContainText('Awaiting employee start');
+  await card.getByRole('button',{name:`Start WO-${work.work_number}`}).click();await expect(card).toContainText('Open elapsed time');
+  await card.getByText('Employee notes',{exact:true}).click();
+  await card.getByLabel('Add a shared note').fill('Brake inspection assigned to the afternoon shift.');await card.getByRole('button',{name:'Add note'}).click();
+  await expect(card).toContainText('Brake inspection assigned to the afternoon shift.');await expect(card).toContainText('Fixture Manager');
+  expect(workflow.mutations).toEqual(['start_production_order','add_production_order_note']);expect(unexpected).toEqual([]);
 });
 
 test("component-details failure does not hide available retail parts", async ({ page }) => {

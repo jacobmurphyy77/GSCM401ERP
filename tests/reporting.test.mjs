@@ -70,7 +70,7 @@ const data = {
   bom: [{ parent_item_id: "bike", component_item_id: "wheel", quantity_per: 2 }],
   suppliers: [{ id: "s1", name: "A supplier", quoted_lead_days: 10, payment_terms_days: 30 }, { id: "s2", name: "B supplier", quoted_lead_days: 7, payment_terms_days: 15 }, { id: "s3", name: "No history", quoted_lead_days: 5, payment_terms_days: 30 }],
   purchaseOrders: [{ id: "po1", po_number: 1, supplier_id: "s2", location_id: "back", status: "received", ordered_at: "2026-10-01", expected_at: "2026-10-08", received_at: "2026-10-07", due_at: "2026-10-16", amount: 100, purchase_order_lines: [{ item_id: "wheel", quantity_ordered: 10, quantity_received: 10, unit_cost: 10 }] }, { id: "po2", po_number: 2, supplier_id: "s2", location_id: "back", status: "partially_received", ordered_at: "2026-10-15", expected_at: "2026-10-22", received_at: null, due_at: "2026-10-30", amount: 100, purchase_order_lines: [{ item_id: "wheel", quantity_ordered: 10, quantity_received: 2, unit_cost: 10 }] }],
-  workOrders: [{ id: "w1", work_number: 1, item_id: "bike", location_id: "back", quantity_started: 10, quantity_good: 8, quantity_scrapped: 2, status: "completed", started_at: "2026-10-12T09:00:00Z", finished_at: "2026-10-12T11:00:00Z", quality_reason: "FRAME_DAMAGE", rolled_up_cost: 500, created_at: "2026-10-12T08:00:00Z" }, { id: "w2", work_number: 2, item_id: "bike", location_id: "back", quantity_started: 20, quantity_good: 0, quantity_scrapped: 0, status: "planned", started_at: null, finished_at: null, quality_reason: null, rolled_up_cost: 0, created_at: "2026-10-13T08:00:00Z" }],
+  workOrders: [{ id: "w1", work_number: 1, item_id: "bike", location_id: "back", quantity_started: 10, quantity_good: 8, quantity_scrapped: 2, quantity_reworked: 0, status: "completed", started_at: "2026-10-12T09:00:00Z", scheduled_finish_at: "2026-10-12T12:00:00Z", finished_at: "2026-10-12T11:00:00Z", quality_reason_code: "COMPONENT_DEFECT", quality_reason: "Frame damage", rolled_up_cost: 500, is_demo_history: false, created_at: "2026-10-12T08:00:00Z" }, { id: "w2", work_number: 2, item_id: "bike", location_id: "back", quantity_started: 20, quantity_good: 0, quantity_scrapped: 0, quantity_reworked: 0, status: "planned", started_at: null, scheduled_finish_at: "2026-10-14T12:00:00Z", finished_at: null, quality_reason_code: null, quality_reason: null, rolled_up_cost: 0, is_demo_history: false, created_at: "2026-10-13T08:00:00Z" }],
 };
 
 test("ledger-based P&L uses period postings once and includes cost/return reversals", () => {
@@ -127,9 +127,11 @@ test("legacy replacement suppression is family-specific and keeps generic valuat
 });
 
 test("production quality excludes unfinished builds and uses actual timestamps for throughput", () => {
-  const report = buildReports(data, filters);
+  const report = buildReports(data, filters, "2026-11-01");
   assert.equal(report.production.started, 30); assert.equal(report.production.good, 8);
   assert.equal(report.production.yield, .8); assert.equal(report.production.scrapRate, .2);
+  assert.equal(report.production.reworked, 0); assert.equal(report.production.qualityLosses, 2);
+  assert.equal(report.production.onTimeRate, 1); assert.equal(report.production.incomplete, 1); assert.equal(report.production.overdueIncomplete, 1);
   assert.equal(report.production.averageMinutes, 120); assert.equal(report.production.unitsPerHour, 4);
 });
 
