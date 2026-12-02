@@ -7,10 +7,10 @@ const {counterSaleEvidence,completedCounterSale,operationTasks,posStock}=await l
 const {operationsSummary}=await load('fulfillment-plan');
 const {deriveOrderTracking}=await load('order-tracking');
 const empty={items:[],locations:[],inventory:[],purchaseOrders:[],workOrders:[],mrp:[],shipments:[]};
-const sale=()=>({id:'pos',order_number:216,status:'fulfilled',payment_status:'paid',checkout_channel:'pos',sales_order_lines:[{item_id:'bike',quantity:1,fulfilled_quantity:1,reserved_quantity:0}]});
+const sale=()=>({id:'pos',order_number:216,status:'fulfilled',payment_status:'paid',checkout_channel:'pos',pos_inventory_confirmed:true,sales_order_lines:[{item_id:'bike',quantity:1,fulfilled_quantity:1,reserved_quantity:0}]});
 test('fulfilled paid counter sales never create preparation, handoff or shipment work; online pickups remain actionable',()=>{
  const counter=sale(),online={...sale(),id:'online',checkout_channel:'online'};
- const orders=counterSaleEvidence([counter,online],[]),before=structuredClone(orders);
+ const orders=counterSaleEvidence([counter,online],[{reference_type:'sales_order',reference_id:'pos',item_id:'bike',reason_code:'POS_SALE',quantity_delta:-1}]),before=structuredClone(orders);
  assert.equal(completedCounterSale(orders[0]),true);assert.equal(orders[0].status,'fulfilled');
  const tasks=operationTasks({...empty,orders,shipments:[{id:'wrong-pos-shipment',order_id:'pos',status:'packed'}]});
  assert.equal(tasks.length,1);assert.equal(tasks[0].recordId,'online');
@@ -20,7 +20,7 @@ test('fulfilled paid counter sales never create preparation, handoff or shipment
 });
 test('legacy POS identity comes from its own saved POS movement, never from who created the order',()=>{
  const legacy={...sale(),checkout_channel:null,created_by:'cashier'},other={...sale(),id:'another',checkout_channel:null,created_by:'cashier'},online={...sale(),id:'online',checkout_channel:'online'};
- const result=counterSaleEvidence([legacy,other,online],[{reference_type:'sales_order',reference_id:'pos',reason_code:'POS_SALE',quantity_delta:-1},{reference_type:'sales_order',reference_id:'online',reason_code:'POS_SALE',quantity_delta:-1}]);
+ const result=counterSaleEvidence([legacy,other,online],[{reference_type:'sales_order',reference_id:'pos',item_id:'bike',reason_code:'POS_SALE',quantity_delta:-1},{reference_type:'sales_order',reference_id:'online',reason_code:'POS_SALE',quantity_delta:-1}]);
  assert.equal(result[0].counter_sale_completed,true);assert.equal(result[1].counter_sale_completed,false);assert.equal(result[2].pos_issue_recorded,false);assert.equal(legacy.counter_sale_completed,undefined);
 });
 test('a paid POS order without fulfilled quantities stays visible as a POS review, rather than being hidden or sent to pickup',()=>{
@@ -30,6 +30,16 @@ test('a paid POS order without fulfilled quantities stays visible as a POS revie
  assert.equal(completedCounterSale({...sale(),payment_status:'unpaid'}),false);assert.equal(completedCounterSale({...sale(),status:'cancelled'}),false);
 });
 const locations=[{id:'store',name:'Logan Storefront',city:'Logan',location_type:'storefront'},{id:'wh',name:'Logan Warehouse',city:'Logan',location_type:'warehouse'},{id:'other',name:'Provo Storefront',city:'Provo',location_type:'storefront'}];
+test('paid and fulfilled labels cannot hide a missing, partial or wrong-location stock deduction',()=>{
+ const order={...sale(),status:'closed',sales_order_lines:[{item_id:'bike',quantity:2,fulfilled_quantity:2,inventory_location_id:'store'}]};
+ const movement={reference_type:'sales_order',reference_id:'pos',item_id:'bike',reason_code:'POS_SALE',quantity_delta:-1,location_id:'store'};
+ for(const movements of [[],[movement],[{...movement,quantity_delta:-2,location_id:'other'}]]){
+   const [checked]=counterSaleEvidence([order],movements);assert.equal(checked.counter_sale_completed,false);
+   const tasks=operationTasks({...empty,orders:[checked]});assert.equal(tasks.length,1);assert.equal(tasks[0].module,'inventory');
+ }
+ assert.equal(counterSaleEvidence([order],[{...movement,quantity_delta:-2}])[0].counter_sale_completed,true);
+ const [unknown]=counterSaleEvidence([order],[],false);assert.equal(unknown.pos_inventory_confirmed,null);
+});
 test('POS offers only unreserved finished bikes in the storefront and explains warehouse transfers before payment',()=>{
  const bike={id:'bike',name:'Street Bike',item_type:'bike'};
  const inventory=[{item_id:'bike',location_id:'store',on_hand:3,reserved:2},{item_id:'bike',location_id:'wh',on_hand:8,reserved:1}];

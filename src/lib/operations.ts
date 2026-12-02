@@ -9,16 +9,19 @@ const lines = (value: unknown): RecordRow[] => Array.isArray(value) ? value : []
 export function completedCounterSale(order: RecordRow): boolean {
   const items = lines(order.sales_order_lines);
   return (order.checkout_channel === 'pos' || order.pos_issue_recorded === true) && order.payment_status === 'paid'
+    && order.pos_inventory_confirmed === true
     && !['cancelled', 'refunded'].includes(String(order.status)) && items.length > 0
     && items.every(line => Number(line.quantity) > 0 && Number(line.fulfilled_quantity) >= Number(line.quantity));
 }
 
 /** Preserve raw order status; old counter sales can be identified by their saved POS movements. */
-export function counterSaleEvidence(orders: RecordRow[], movements: RecordRow[]): RecordRow[] {
+export function counterSaleEvidence(orders: RecordRow[], movements: RecordRow[], movementsConfirmed = true): RecordRow[] {
   const issued = new Set(movements.filter(row => row.reference_type === 'sales_order' && row.reason_code === 'POS_SALE' && Number(row.quantity_delta) < 0).map(row => String(row.reference_id)));
   return orders.map(order => {
     const pos_issue_recorded = order.checkout_channel !== 'online' && issued.has(String(order.id));
-    const enriched = { ...order, pos_issue_recorded };
+    const items=lines(order.sales_order_lines);
+    const pos_inventory_confirmed=movementsConfirmed?items.length>0&&items.every(line=>Number(line.quantity)>0&&movements.filter(movement=>movement.reference_type==='sales_order'&&movement.reference_id===order.id&&movement.item_id===line.item_id&&['POS_SALE','CUSTOMER_ORDER_FULFILLMENT'].includes(String(movement.reason_code))&&Number(movement.quantity_delta)<0&&(!line.inventory_location_id||movement.location_id===line.inventory_location_id)).reduce((sum,movement)=>sum-Number(movement.quantity_delta),0)>=Number(line.quantity)):null;
+    const enriched = { ...order, pos_issue_recorded, pos_inventory_confirmed };
     return { ...enriched, counter_sale_completed: completedCounterSale(enriched) };
   });
 }
@@ -44,7 +47,7 @@ export function operationTasks(data: OperationsSource): OperationTask[] {
   for (const order of data.orders) {
     if (completedCounterSale(order)) continue;
     if (order.checkout_channel === 'pos' || order.pos_issue_recorded === true) {
-      if (order.payment_status === 'paid' && !['closed','cancelled'].includes(String(order.status))) tasks.push({id:`pos-review-${order.id}`,module:'inventory',title:`Review POS sale ${order.order_number}`,detail:'Payment is recorded, but the stock issue needs review. Open the order in Inventory before taking another payment.',urgent:true,recordId:String(order.id)});
+      if (order.payment_status === 'paid' && order.status!=='cancelled' && (order.status!=='closed'||order.pos_inventory_confirmed===false)) tasks.push({id:`pos-review-${order.id}`,module:'inventory',title:`Review POS sale ${order.order_number}`,detail:'Payment is recorded, but the stock issue needs review. Open the order in Inventory before taking another payment.',urgent:true,recordId:String(order.id)});
       continue;
     }
     if (order.status === "confirmed" && order.payment_status === "paid") tasks.push({ id: `order-${order.id}`, module: "orders", title: `Prepare order ${order.order_number}`, detail: "Check availability, pick the order, and mark it ready for pickup.", urgent: Boolean(order.estimated_available_at), recordId: String(order.id) });

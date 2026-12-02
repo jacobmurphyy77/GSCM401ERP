@@ -215,7 +215,7 @@ export default function OperationsWorkspace() {
     if (movementResult.data) setInventoryMovements(movementResult.data as Row[]);
     setFinanceReadError(ledgerResult.error?"Financial entries could not refresh.":"");
     if(ledgerResult.data)setFinancialEntries(ledgerResult.data as Row[]);
-    if (orderResult.data) setOrders(counterSaleEvidence(orderResult.data as Row[], (movementResult.data??[]) as Row[]));
+    if (orderResult.data) setOrders(counterSaleEvidence(orderResult.data as Row[], (movementResult.data??[]) as Row[], !movementResult.error));
     if (mrpResult.data) setMrp(mrpResult.data as Row[]);
     if (supplierResult.data) setSuppliers(supplierResult.data as Row[]);
     if (supplierChoicesResult.data) {
